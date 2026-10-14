@@ -88,7 +88,7 @@ Removing a server removes its certificate entries and their PEM files (FR-011).
 
 | Field | Type | Default | Rules |
 | --- | --- | --- | --- |
-| `x` / `y` | `Option<i32>` | `None` | `None` means let the platform place the window |
+| `x` / `y` | `Option<i32>` | `None` | `None` means let the platform place the window; the serializer writes `0` for `None`, per `contracts/settings-schema.md` §5 |
 | `width` / `height` | `u32` | `1100` / `720` | Clamped to the minimum 800×500 (FR-113) |
 | `maximized` | `bool` | `false` | — |
 | `fullscreen` | `bool` | `false` | — |
@@ -97,11 +97,12 @@ Restore rule: if the saved `x`/`y` is not inside any attached display's work are
 
 ### 1.5 Column
 
+Serialized per `contracts/settings-schema.md` §4 as `{ "name": "<column name>", "enabled": <bool> }`; the Rust field names are `key` and `visible`, and the JSON keys are `name` and `enabled`. There is no serialized `width`; widths live in the sibling `column_widths` map.
+
 | Field | Type | Rules |
 | --- | --- | --- |
-| `key` | `ColumnKey` | One of the 31 documented column keys |
+| `key` | `ColumnKey` | One of the 30 documented column keys in `contracts/ui-contract.md` §4 |
 | `visible` | `bool` | Default visibility comes from the documented column table |
-| `width` | `Option<u32>` (px) | `None` means the column's natural width |
 
 ### 1.6 SavedLocation
 
@@ -320,7 +321,7 @@ Filtering happens in Rust over `TorrentRow` values inside a memo, never in the r
 | `key` | `ColumnKey` | Default is queue position ascending when the user has not chosen (FR-044) |
 | `direction` | `"asc" \| "desc"` | Toggled by repeat header clicks |
 
-Persisted per server (`sort_key`, `sort_direction`).
+Persisted per server (`sort_key`, `sort_desc`).
 
 ### 3.5 DetailsState
 
@@ -329,7 +330,7 @@ Persisted per server (`sort_key`, `sort_direction`).
 | `open` | `bool` | Opening starts the 2 s details loop; closing cancels it (FR-089) |
 | `torrent_id` | `Option<TorrentId>` | `None` renders "Select a torrent to view its details." (FR-098) |
 | `view` | `"info" \| "files" \| "peers" \| "trackers"` | Remembered for the session (FR-118) |
-| `height` | `u32` | Clamped; persisted as `settings.details_height` (FR-088) |
+| `height` | `u32` | Clamped; persisted as `ui.details_height_px` (FR-088) |
 | `loading` | `bool` | Shows the first-load indicator for Files, Peers, and Trackers (FR-097) |
 | `error` | `Option<String>` | Inline error with the daemon's message (FR-097) |
 

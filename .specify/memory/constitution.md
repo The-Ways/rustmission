@@ -1,36 +1,5 @@
 # rustmission Constitution
 
-<!--
-SYNC IMPACT REPORT
-==================
-Version change: (unversioned template scaffold) -> 1.0.0
-Bump rationale: Initial ratification. The file was an unmodified Spec Kit scaffold, so
-  adopting the project's first binding principles starts semantic versioning at 1.0.0.
-
-Modified principles (placeholder -> adopted name):
-  - [PRINCIPLE_1_NAME] -> I. Transmission-Only, Protocol-Faithful
-  - [PRINCIPLE_2_NAME] -> II. Lightweight by Design
-  - [PRINCIPLE_3_NAME] -> III. Secrets and Transport Safety
-  - [PRINCIPLE_4_NAME] -> IV. Strict Layer Boundaries, One Process
-  - [PRINCIPLE_5_NAME] -> V. Independent Reimplementation
-
-Added sections:
-  - Technology and Platform Constraints (was [SECTION_2_NAME])
-  - Development Workflow and Quality Gates (was [SECTION_3_NAME])
-
-Removed sections: none
-
-Deferred TODOs: none
-
-Source material: SPEC.md ("Non-negotiable constraints", "Stack", "Out of scope",
-  "Defaults that differ from Electorrent on purpose"), docs/architecture.md,
-  docs/acceptance.md, docs/desktop.md, docs/milestones.md, docs/settings.md,
-  docs/transmission.md, docs/ui.md.
-
-NOTE: This report is temporary review material. Remove it before committing the
-amended constitution.
--->
-
 ## Core Principles
 
 ### I. Transmission-Only, Protocol-Faithful

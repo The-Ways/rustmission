@@ -31,6 +31,7 @@ This is the persisted contract owned by `src/persist/`. It is the shape on disk 
   "confirm_torrent_deletion": true,
   "watch_directory": "",
   "magnet_protocol": false,
+  "automatic_updates": true,
   "ui": {
     "resize_mode": "overflow",
     "notifications": true,
@@ -64,6 +65,7 @@ This is the persisted contract owned by `src/persist/`. It is the shape on disk 
 | `confirm_torrent_deletion` | bool | `true` | Confirm remove-with-data |
 | `watch_directory` | string | `""` | Empty disables; watched non-recursively for `*.torrent` |
 | `magnet_protocol` | bool | `false` | Registered as the OS magnet handler; control hidden on Linux |
+| `automatic_updates` | bool | `true` | When true, check the release feed at most once a day on launch; the Help menu checks on demand regardless. Never downloads or replaces the binary |
 | `ui` | object | see below | Interface preferences |
 | `servers` | array | `[]` | Server objects (§4) |
 | `certificates` | array | `[]` | `{ "fingerprint_sha256": "...", "pem_path": "certs/<fingerprint>.pem" }` |
