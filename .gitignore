@@ -1,0 +1,7 @@
+/target
+.DS_Store
+dist
+bundle
+*.log
+settings.json
+settings.json.bak

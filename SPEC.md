@@ -1,0 +1,150 @@
+# rustmission implementation spec
+
+This document is the contract for a coding agent building rustmission. Follow it in order. When a later document conflicts with this file, this file wins.
+
+## Product
+
+rustmission is a desktop remote-control app for a Transmission daemon. The user connects to one or more Transmission RPC endpoints (NAS, seedbox, VPS, or localhost), then adds, monitors, and manages torrents.
+
+Functional source of truth: every user-visible Transmission behavior in Electorrent. The reference implementation is Electorrent’s Transmission client:
+
+- `Electorrent/src/main/lib/bittorrent/clients/transmission.ts`
+- `Electorrent/src/renderer/app/bittorrent/transmission/`
+- the shared torrent page, settings, menus, and modals those files drive
+
+Transmission is the only server. Do not add µTorrent, qBittorrent, rTorrent, Deluge, Synology Download Station, aria2, or a mock client. Do not leave a client-plugin interface “for later” unless a milestone explicitly asks for an internal trait. The UI must not offer a client picker.
+
+## Stack
+
+- Language: Rust, edition 2021 or newer.
+- UI: Dioxus **0.7**, desktop target. Tutorial and API baseline: https://dioxuslabs.com/learn/0.7/tutorial/
+- Window: the OS webview that Dioxus desktop uses (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux). Do not bundle Chromium.
+- HTTP: `reqwest` with `rustls`. Do not pull a second HTTP stack.
+- Async runtime: `tokio`, owned by a background service. The Dioxus UI reads snapshots; it does not perform RPC on the render path.
+- Serialization: `serde` / `serde_json`.
+- Secrets: OS keychain via the `keyring` crate. Settings JSON stores a keychain account id, not the password.
+- Config directory: the platform config dir (`directories` crate), application id `info.theways.rustmission` or the bundle id chosen in milestone 0.
+
+Pin `dioxus` to the 0.7 line. Use the 0.7 component model:
+
+- `fn main() { dioxus::launch(App); }`
+- `#[component] fn Name() -> Element`
+- `rsx! { ... }`
+- `use_signal`, `use_memo`, `use_resource`, `use_effect`, `spawn`
+- `use_context` / `use_context_provider`
+- the 0.7 router (`#[derive(Routable, Clone, PartialEq)]`)
+
+Do not use Dioxus 0.4–0.6 patterns (`cx: Scope`, `use_state`, `dioxus_desktop::launch` as the app entry, Fermion-only APIs). If a 0.7 API this spec names has moved, follow the 0.7 desktop guide and record the substitution in `docs/DECISIONS.md`.
+
+## Reading order
+
+1. This file.
+2. [`docs/architecture.md`](docs/architecture.md)
+3. [`docs/transmission.md`](docs/transmission.md)
+4. [`docs/ui.md`](docs/ui.md)
+5. [`docs/settings.md`](docs/settings.md)
+6. [`docs/desktop.md`](docs/desktop.md)
+7. [`docs/milestones.md`](docs/milestones.md)
+8. [`docs/acceptance.md`](docs/acceptance.md)
+
+Implement milestone 0 before feature work. Each milestone ends with its acceptance checks green.
+
+## Non-negotiable constraints
+
+1. **Transmission only.** RPC method names, field names, and units in `docs/transmission.md` are normative.
+2. **Lightweight.** Release builds must meet the budgets in `docs/architecture.md`. Meet them by doing less work, not by adding caches that retain whole RPC payloads.
+3. **Slim list polls.** The recurring torrent list request must not ask for `files`, `fileStats`, `peers`, `pieces`, `priorities`, or `wanted`. Those are detail-panel requests.
+4. **Passwords stay in the keychain.**
+5. **One process, one window, optional tray.** No Electron main/renderer split, no Node sidecar.
+6. **Functional parity, not a Fomantic clone.** Match behavior, shortcuts, and information architecture. Draw a dense custom UI. Do not vendor Fomantic, Semantic UI, Bootstrap, or AngularJS.
+7. **No copied Electorrent source.** Reimplement behavior. Electorrent is MIT; rustmission is a separate program. Do not paste TypeScript, HTML, or LESS into this repo.
+
+## Out of scope
+
+- Any torrent daemon other than Transmission.
+- A built-in torrent engine. rustmission never downloads pieces itself. It only calls Transmission RPC.
+- Electorrent’s Squirrel installer and `electron-updater` pipeline. Updates, if implemented, use the mechanism in `docs/desktop.md`.
+- Pixel-matching Electorrent screenshots.
+- Plugins, themes beyond light / dark / system, or a web-hosted mode in v1.
+- Upload options Transmission’s Electorrent feature flags do not enable: rename-on-add, skip hash check, first-and-last piece priority.
+
+## Defaults that differ from Electorrent on purpose
+
+These are required. They are speed or safety choices, not missing features.
+
+| Topic | Electorrent Transmission behavior | rustmission requirement |
+| --- | --- | --- |
+| List poll fields | Requests files, peers, pieces, and availability on every poll | Slim list fields. Fetch heavy fields only when a panel or an enabled column needs them |
+| Incremental updates | Always full `torrent-get` | Full poll on connect and on demand; between polls use `ids: "recently-active"` plus a periodic full reconcile |
+| Password storage | Stored in the settings document | OS keychain |
+| Client field | User picks among many clients | Fixed to Transmission. Default path `/transmission/rpc`, default port `9091` |
+| UI toolkit | AngularJS + Fomantic, full Chromium | Dioxus 0.7 + OS webview, custom CSS |
+| About screen | Shows Node, Chrome, and Electron versions | Shows rustmission version, Rust target, and the connected Transmission version |
+
+## Repository layout the agent must create
+
+```
+rustmission/
+  Cargo.toml
+  Dioxus.toml
+  README.md
+  SPEC.md
+  docs/
+  src/
+    main.rs
+    app.rs
+    route.rs
+    state.rs
+    format.rs
+    transmission/
+      mod.rs
+      client.rs
+      session.rs
+      types.rs
+      map.rs
+      error.rs
+    persist/
+      settings.rs
+      secrets.rs
+      window.rs
+    platform/
+      mod.rs
+      files.rs
+      magnet.rs
+      notify.rs
+      tray.rs
+      startup.rs
+    ui/
+      welcome.rs
+      torrents.rs
+      table.rs
+      sidebar.rs
+      details/
+      modals/
+      settings/
+      menu.rs
+  assets/
+    app.css
+  tests/
+    transmission_map.rs
+    format.rs
+    settings.rs
+```
+
+Names may move if a module grows, but the boundaries may not: RPC types stay out of `ui/`, UI components do not call `reqwest`, and settings serialization stays in `persist/`.
+
+## Definition of done for the whole app
+
+A user on macOS can:
+
+1. Add a Transmission server and connect with basic auth over HTTP and HTTPS.
+2. Trust or reject a self-signed certificate.
+3. See the torrent list update on the chosen interval.
+4. Search, filter, sort, select, and keyboard-navigate torrents.
+5. Start, stop, verify, queue, label, move, limit speed, limit ratio, remove, and delete data.
+6. Add a `.torrent` file or magnet, including from drag-and-drop, the file dialog, the clipboard, and the OS magnet protocol.
+7. Open details and edit files, peers, and trackers.
+8. Change every setting in `docs/settings.md`, quit, relaunch, and see the same settings and window bounds.
+9. Stay under the performance budgets with 2,000 torrents.
+
+Windows and Linux must pass the same functional checks, with the platform exceptions in `docs/desktop.md`.
