@@ -26,6 +26,7 @@ The authoritative serialized schema — exact key names, nesting, and defaults �
 | `confirm_torrent_deletion` | `bool` | `true` | Ask before removing a torrent with its data | Removing the torrent alone never asks (FR-067) |
 | `watch_directory` | `String` | `""` | Folder polled for new `.torrent` files | Non-recursive; empty disables; a file is uploaded once its size is stable for 400 ms, using the same rules as a manual add (FR-085, FR-086) |
 | `magnet_protocol` | `bool` | `false` | Registered as the OS magnet handler | Control hidden on Linux; the app still accepts a magnet argument (FR-125) |
+| `automatic_updates` | `bool` | `true` | Check the release feed at most once a day on launch | The Help menu checks on demand regardless; never downloads or replaces the binary (FR-130) |
 | `ui.resize_mode` | `"fixed" \| "overflow" \| "relative"` | `"overflow"` | How column widths react to window resize | (FR-042) |
 | `ui.notifications` | `bool` | `true` | OS notification on completion | Only on an observed incomplete→complete transition (FR-039) |
 | `ui.display_size` | `"small" \| "normal" \| "large"` | `"normal"` | Root font size 12/13/15 px | (FR-117) |
