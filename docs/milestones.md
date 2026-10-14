@@ -69,7 +69,7 @@ Done when the window opens to welcome, survives restart, and stays under the idl
 
 ## Agent rules while implementing
 
-- Match RPC field names exactly, including `file-count`, `peer-limit`, `sequential_download`, and `download-dir-free-space`.
+- Match RPC field names exactly, including `file-count`, `peer-limit`, `sequential_download`, and `download-dir-free-space`. Check each name against the [Transmission RPC specification](https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md).
 - Write the mapping tests before the UI for that mapping.
 - Do not add a feature that is not in this spec. Write it down in `docs/DECISIONS.md` and stop if a 0.7 API cannot meet a requirement.
 - Keep UI components free of `reqwest`.

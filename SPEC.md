@@ -6,7 +6,7 @@ This document is the contract for a coding agent building rustmission. Follow it
 
 rustmission is a desktop remote-control app for a Transmission daemon. The user connects to one or more Transmission RPC endpoints (NAS, seedbox, VPS, or localhost), then adds, monitors, and manages torrents.
 
-Functional source of truth: every user-visible Transmission behavior in Electorrent. The reference implementation is Electorrent’s Transmission client:
+Functional source of truth: every user-visible Transmission behavior in Electorrent. Protocol source of truth: the [Transmission RPC specification](https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md). The reference implementation is Electorrent’s Transmission client:
 
 - `Electorrent/src/main/lib/bittorrent/clients/transmission.ts`
 - `Electorrent/src/renderer/app/bittorrent/transmission/`
@@ -39,19 +39,22 @@ Do not use Dioxus 0.4–0.6 patterns (`cx: Scope`, `use_state`, `dioxus_desktop:
 ## Reading order
 
 1. This file.
-2. [`docs/architecture.md`](docs/architecture.md)
-3. [`docs/transmission.md`](docs/transmission.md)
-4. [`docs/ui.md`](docs/ui.md)
-5. [`docs/settings.md`](docs/settings.md)
-6. [`docs/desktop.md`](docs/desktop.md)
-7. [`docs/milestones.md`](docs/milestones.md)
-8. [`docs/acceptance.md`](docs/acceptance.md)
+2. The [Transmission RPC specification](https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md). Use it for method names, argument types, units, and any field this spec does not redefine.
+3. [`docs/architecture.md`](docs/architecture.md)
+4. [`docs/transmission.md`](docs/transmission.md)
+5. [`docs/ui.md`](docs/ui.md)
+6. [`docs/settings.md`](docs/settings.md)
+7. [`docs/desktop.md`](docs/desktop.md)
+8. [`docs/milestones.md`](docs/milestones.md)
+9. [`docs/acceptance.md`](docs/acceptance.md)
+
+When `docs/transmission.md` and the RPC specification disagree, follow `docs/transmission.md` for which calls rustmission makes and how it maps them. Follow the RPC specification for the shape of a call this spec does not spell out. Electorrent is the behavior reference for the UI, not a second protocol.
 
 Implement milestone 0 before feature work. Each milestone ends with its acceptance checks green.
 
 ## Non-negotiable constraints
 
-1. **Transmission only.** RPC method names, field names, and units in `docs/transmission.md` are normative.
+1. **Transmission only.** RPC method names, field names, and units follow the [Transmission RPC specification](https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md). `docs/transmission.md` selects which of those calls rustmission uses and how the UI maps them.
 2. **Lightweight.** Release builds must meet the budgets in `docs/architecture.md`. Meet them by doing less work, not by adding caches that retain whole RPC payloads.
 3. **Slim list polls.** The recurring torrent list request must not ask for `files`, `fileStats`, `peers`, `pieces`, `priorities`, or `wanted`. Those are detail-panel requests.
 4. **Passwords stay in the keychain.**

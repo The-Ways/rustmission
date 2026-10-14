@@ -1,6 +1,10 @@
 # Transmission RPC
 
-Spec reference: Transmission RPC. rustmission speaks the JSON-RPC that Electorrent’s `TransmissionRuntime` speaks. POST JSON to the server URL. Default URL is `http://host:9091/transmission/rpc`.
+Protocol reference: [Transmission RPC specification](https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md) (`transmission/transmission` `docs/rpc-spec.md` on `main`). Read it before implementing a method. It defines the request envelope, the `X-Transmission-Session-Id` handshake, `409` retry, `result`, method names, argument types, and field units.
+
+This file is the rustmission subset of that spec. It lists the methods and fields the app calls, and the UI mapping taken from Electorrent’s `TransmissionRuntime`. When this file and the RPC specification disagree about a call this file does define, this file wins. When this file is silent, the RPC specification wins.
+
+POST JSON to the server URL. Default URL is `http://host:9091/transmission/rpc`.
 
 ## HTTP
 
