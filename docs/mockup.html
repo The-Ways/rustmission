@@ -1,0 +1,826 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-size="normal" data-compact="false" data-sidebar="expanded">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rustmission — design mockup</title>
+<!--
+  Static design reference for docs/design.md. No build step, no dependencies.
+  This is NOT app code: the review toolbar, the stage captions, and the <script> at the
+  bottom are mockup chrome. M0 extracts the <style> block below into assets/app.css,
+  moves the sprite to the single source SVG under assets/, and drops the rest.
+  Token values here are normative and must match docs/design.md.
+-->
+<style>
+/* ============================ tokens ============================ */
+:root[data-theme="light"] {
+  --bg-app:#f6f7f9; --bg-panel:#eef0f3; --bg-surface:#ffffff; --bg-hover:#e8ebef;
+  --bg-active:#dee2e8; --bg-selected:#d8e6fb; --bg-selected-idle:#e6e9ee; --bg-sunken:#eceff3;
+  --border:#d9dde3; --border-strong:#c2c8d0;
+  --text-primary:#1c2024; --text-secondary:#4a5259; --text-muted:#737c85; --text-disabled:#a3abb3;
+  --accent:#2f6fd0; --accent-text:#ffffff;
+  --st-downloading:#1f6feb; --st-seeding:#b45309; --st-queued:#8a6d00;
+  --st-error:#c0392b; --st-complete:#1a7f4b; --st-stopped:#6b7280;
+  --action-start:#1f7a4d; --action-stop:#b33a2e; --action-text:#ffffff;
+  --danger:#c0392b; --toast-bg:#ffffff; --toast-error:var(--st-error); --toast-success:var(--st-complete);
+  --progress-track:var(--bg-sunken); --banner-bg:#fdecea; --banner-text:#8c2f22;
+  --shadow-modal:0 8px 24px rgb(0 0 0 / .18);
+  --chip-bg-tint:14%;
+}
+:root[data-theme="dark"] {
+  --bg-app:#16181c; --bg-panel:#1c1f24; --bg-surface:#212429; --bg-hover:#2a2f36;
+  --bg-active:#333941; --bg-selected:#24384f; --bg-selected-idle:#2a2f36; --bg-sunken:#191c20;
+  --border:#2f343b; --border-strong:#3d444d;
+  --text-primary:#e6e9ed; --text-secondary:#b3bac2; --text-muted:#8b939c; --text-disabled:#5c646d;
+  --accent:#4d8df0; --accent-text:#0d1117;
+  --st-downloading:#58a6ff; --st-seeding:#f0a04b; --st-queued:#e3b341;
+  --st-error:#f0836f; --st-complete:#56d364; --st-stopped:#9aa4af;
+  --action-start:#2ea043; --action-stop:#cf4033; --action-text:#ffffff;
+  --danger:#f0836f; --toast-bg:#24282e; --toast-error:var(--st-error); --toast-success:var(--st-complete);
+  --progress-track:var(--bg-sunken); --banner-bg:#3a2320; --banner-text:#f0b0a4;
+  --shadow-modal:0 8px 24px rgb(0 0 0 / .55);
+}
+:root {
+  --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs-root:13px; --fs-body:1em; --fs-meta:.846em; --fs-title:1.077em;
+  --fw-regular:400; --fw-medium:500; --fw-semibold:600;
+  --lh-tight:1.25; --lh-normal:1.45;
+  --sp-1:2px; --sp-2:4px; --sp-3:6px; --sp-4:8px; --sp-5:12px; --sp-6:16px; --sp-7:24px;
+  --radius-sm:3px; --radius-md:5px; --radius-pill:999px;
+  --hairline:1px solid var(--border);
+  --focus-ring:2px solid var(--accent);
+  --dur-fast:100ms; --dur-med:160ms; --ease:cubic-bezier(.2,0,.2,1);
+  --icon-size:16px; --icon-stroke:1.5;
+  --row-h:26px; --header-h:40px; --footer-h:24px;
+  --sidebar-w:200px; --sidebar-w-collapsed:44px;
+  --col-min-w:48px; --resize-handle-w:5px;
+  --details-min-h:160px; --details-max-h:70vh;
+}
+:root[data-size="small"]  { --fs-root:12px; }
+:root[data-size="large"]  { --fs-root:15px; }
+:root[data-size="small"][data-compact="false"]  { --row-h:24px; }
+:root[data-size="normal"][data-compact="false"] { --row-h:26px; }
+:root[data-size="large"][data-compact="false"]  { --row-h:30px; }
+:root[data-size="small"][data-compact="true"]   { --row-h:20px; }
+:root[data-size="normal"][data-compact="true"]  { --row-h:22px; }
+:root[data-size="large"][data-compact="true"]   { --row-h:26px; }
+:root[data-sidebar="collapsed"] { --sidebar-w:44px; }
+
+/* ============================ base ============================ */
+* { box-sizing:border-box; }
+html { font-family:var(--font-ui); font-size:var(--fs-root); }
+body { margin:0; background:var(--bg-app); color:var(--text-primary);
+       font-size:var(--fs-body); line-height:var(--lh-normal);
+       -webkit-font-smoothing:antialiased; }
+.icon { width:var(--icon-size); height:var(--icon-size); flex:0 0 auto;
+        stroke:currentColor; stroke-width:var(--icon-stroke); stroke-linecap:round; stroke-linejoin:round;
+        fill:none; }
+.icon--filled { fill:currentColor; stroke:none; }
+.spin { animation:spin 800ms linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.num { font-variant-numeric:tabular-nums; }
+:focus-visible { outline:var(--focus-ring); outline-offset:1px; }
+button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; }
+.btn { display:inline-flex; align-items:center; gap:var(--sp-3); height:26px;
+       padding:0 var(--sp-5); border-radius:var(--radius-sm); border:var(--hairline);
+       background:var(--bg-surface); color:var(--text-primary); font-weight:var(--fw-medium);
+       transition:background var(--dur-fast) var(--ease); white-space:nowrap; }
+.btn:hover { background:var(--bg-hover); }
+.btn:active { background:var(--bg-active); }
+.btn[disabled] { color:var(--text-disabled); background:var(--bg-surface); border-color:var(--border); cursor:default; }
+.btn--start { background:var(--action-start); border-color:transparent; color:var(--action-text); }
+.btn--start:hover { filter:brightness(1.08); background:var(--action-start); }
+.btn--stop { background:var(--action-stop); border-color:transparent; color:var(--action-text); }
+.btn--stop:hover { filter:brightness(1.08); background:var(--action-stop); }
+.btn--icon { padding:0 var(--sp-3); color:var(--text-secondary); }
+.btn--danger { background:var(--danger); border-color:transparent; color:var(--accent-text); }
+
+/* ============================ app shell ============================ */
+.app { width:1280px; height:760px; display:grid; overflow:hidden;
+       grid-template-columns:var(--sidebar-w) 1fr;
+       grid-template-rows:var(--header-h) 1fr var(--footer-h);
+       grid-template-areas:"sidebar header" "sidebar main" "sidebar footer";
+       background:var(--bg-surface); border:var(--hairline); border-radius:var(--radius-md); }
+.app--welcome { grid-template-columns:1fr; grid-template-rows:1fr;
+                grid-template-areas:"main"; }
+
+/* sidebar */
+.sidebar { grid-area:sidebar; background:var(--bg-panel); border-right:var(--hairline);
+           display:flex; flex-direction:column; overflow:hidden; }
+.sb-brand { display:flex; align-items:center; justify-content:space-between;
+            height:var(--header-h); padding:0 var(--sp-4); border-bottom:var(--hairline); }
+.sb-brand-name { font-weight:var(--fw-semibold); }
+:root[data-sidebar="collapsed"] .sb-brand-name,
+:root[data-sidebar="collapsed"] .sb-label,
+:root[data-sidebar="collapsed"] .sb-count,
+:root[data-sidebar="collapsed"] .sb-section-title { display:none; }
+.sb-scroll { overflow-y:auto; padding:var(--sp-4) 0; }
+.sb-section + .sb-section { margin-top:var(--sp-5); }
+.sb-section-title { font-size:var(--fs-meta); font-weight:var(--fw-semibold);
+                    color:var(--text-secondary); text-transform:none;
+                    padding:var(--sp-2) var(--sp-5); display:flex; align-items:center;
+                    justify-content:space-between; }
+.sb-item { display:flex; align-items:center; gap:var(--sp-3); width:100%;
+           padding:var(--sp-2) var(--sp-5); color:var(--text-secondary);
+           text-align:left; font-size:var(--fs-body); }
+.sb-item:hover { background:var(--bg-hover); }
+.sb-item[aria-current="true"] { background:var(--bg-selected); color:var(--text-primary); font-weight:var(--fw-medium); }
+.sb-item .sb-count { margin-left:auto; font-size:var(--fs-meta); color:var(--text-muted);
+                     font-variant-numeric:tabular-nums; }
+.sb-dot { width:8px; height:8px; border-radius:50%; flex:0 0 auto; background:currentColor; }
+.chip { display:inline-flex; align-items:center; gap:var(--sp-2); height:18px; padding:0 var(--sp-4);
+        border-radius:var(--radius-pill); font-size:var(--fs-meta); font-weight:var(--fw-medium);
+        background:color-mix(in srgb, hsl(var(--chip-hue,220) 62% 45%) var(--chip-bg-tint), transparent);
+        color:hsl(var(--chip-hue,220) 62% 30%); white-space:nowrap; }
+:root[data-theme="dark"] .chip { color:hsl(var(--chip-hue,220) 62% 72%); }
+.chip--none { --chip-hue:220; background:var(--bg-sunken); color:var(--text-muted); }
+
+/* action header */
+.header { grid-area:header; display:flex; align-items:center; gap:var(--sp-4);
+          padding:0 var(--sp-5); background:var(--bg-surface); border-bottom:var(--hairline); }
+.header-right { margin-left:auto; display:flex; align-items:center; gap:var(--sp-4); }
+.search { display:flex; align-items:center; gap:var(--sp-3); height:26px; width:240px;
+          padding:0 var(--sp-4); background:var(--bg-sunken); border:var(--hairline);
+          border-radius:var(--radius-sm); color:var(--text-muted); }
+.search input { border:0; background:none; font:inherit; color:var(--text-primary);
+                width:100%; outline:none; }
+.search input::placeholder { color:var(--text-muted); }
+
+/* table */
+.main { grid-area:main; display:flex; flex-direction:column; min-height:0; background:var(--bg-surface); }
+.banner { display:flex; align-items:center; gap:var(--sp-3); padding:var(--sp-4) var(--sp-5);
+          background:var(--banner-bg); color:var(--banner-text); font-weight:var(--fw-medium);
+          border-bottom:var(--hairline); }
+.table-wrap { overflow:auto; min-height:0; flex:1; }
+table.grid { width:100%; border-collapse:separate; border-spacing:0; table-layout:fixed; }
+.grid th { position:sticky; top:0; z-index:2; height:var(--row-h); padding:0 var(--sp-4);
+           background:var(--bg-surface); border-bottom:var(--hairline);
+           font-size:var(--fs-meta); font-weight:var(--fw-semibold); color:var(--text-secondary);
+           text-align:left; white-space:nowrap; }
+.grid th.num, .grid td.num { text-align:right; }
+.grid th .th-inner { display:flex; align-items:center; gap:var(--sp-2); }
+.grid th.num .th-inner { justify-content:flex-end; }
+.grid th[aria-sort] { color:var(--text-primary); }
+.grid th .sort-mark { color:var(--accent); }
+.grid td { height:var(--row-h); padding:0 var(--sp-4); border-bottom:var(--hairline);
+           white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+           font-size:var(--fs-body); color:var(--text-primary); }
+.grid tbody tr { --row-status:var(--st-stopped); }
+.grid tbody tr:hover { background:var(--bg-hover); }
+.grid tbody tr[aria-selected="true"] { background:var(--bg-selected); }
+.grid tbody tr.is-focus { outline:var(--focus-ring); outline-offset:-2px; }
+.grid tbody tr[data-status="downloading"], .grid tbody tr[data-status="verifying"] { --row-status:var(--st-downloading); }
+.grid tbody tr[data-status="seeding"]   { --row-status:var(--st-seeding); }
+.grid tbody tr[data-status="queued"]    { --row-status:var(--st-queued); }
+.grid tbody tr[data-status="error"]     { --row-status:var(--st-error); }
+.grid tbody tr[data-status="complete"]  { --row-status:var(--st-complete); }
+.grid tbody tr[data-status="stopped"]   { --row-status:var(--st-stopped); }
+.name-cell { display:flex; align-items:center; gap:var(--sp-3); }
+.status { display:inline-flex; align-items:center; gap:var(--sp-3); color:var(--row-status);
+          font-weight:var(--fw-medium); }
+.prog { display:flex; align-items:center; gap:var(--sp-3); }
+.prog-track { flex:1; height:6px; border-radius:var(--radius-pill); background:var(--progress-track);
+              overflow:hidden; min-width:36px; }
+.prog-fill { height:100%; width:var(--pct,0%); background:var(--row-status); border-radius:inherit; }
+.prog-fill--indeterminate { width:35%; animation:slide 1.6s var(--ease) infinite; }
+@keyframes slide { 0% { margin-left:-35%; } 100% { margin-left:100%; } }
+.prog-text { font-size:var(--fs-meta); color:var(--text-secondary); font-variant-numeric:tabular-nums;
+             min-width:42px; text-align:right; }
+.resize-handle { position:absolute; right:0; top:0; bottom:0; width:var(--resize-handle-w);
+                 cursor:col-resize; }
+
+/* details */
+.details { height:240px; min-height:var(--details-min-h); max-height:var(--details-max-h);
+           display:flex; flex-direction:column; background:var(--bg-panel);
+           border-top:var(--hairline); }
+.details-grip { height:6px; cursor:row-resize; display:flex; align-items:center;
+                justify-content:center; color:var(--text-muted); }
+.details-grip .icon { width:24px; height:10px; }
+.details-head { display:flex; align-items:center; gap:var(--sp-5); padding:0 var(--sp-5);
+                border-bottom:var(--hairline); }
+.tab { height:28px; display:inline-flex; align-items:center; gap:var(--sp-3);
+       color:var(--text-secondary); border-bottom:2px solid transparent; font-size:var(--fs-body); }
+.tab:hover { color:var(--text-primary); }
+.tab[aria-selected="true"] { color:var(--text-primary); font-weight:var(--fw-medium);
+                             border-bottom-color:var(--accent); }
+.details-body { overflow:auto; padding:var(--sp-5); }
+.kv { display:grid; grid-template-columns:132px 1fr 132px 1fr; gap:var(--sp-3) var(--sp-5);
+      font-size:var(--fs-body); }
+.kv dt { color:var(--text-muted); font-size:var(--fs-meta); }
+.kv dd { margin:0; }
+.mono { font-family:var(--font-mono); font-size:var(--fs-meta); }
+.muted { color:var(--text-muted); }
+.empty-state { display:flex; align-items:center; justify-content:center; gap:var(--sp-3);
+               padding:var(--sp-7); color:var(--text-muted); }
+
+/* footer */
+.footer { grid-area:footer; display:flex; align-items:center; gap:var(--sp-5);
+          padding:0 var(--sp-5); background:var(--bg-panel); border-top:var(--hairline);
+          font-size:var(--fs-meta); color:var(--text-muted); }
+.footer .sep { width:1px; height:12px; background:var(--border); }
+.footer b { color:var(--text-secondary); font-weight:var(--fw-medium); }
+
+/* welcome */
+.welcome { display:flex; align-items:center; justify-content:center; background:var(--bg-app); }
+.welcome-card { width:420px; background:var(--bg-surface); border:var(--hairline);
+                border-radius:var(--radius-md); padding:var(--sp-7); }
+.welcome-card h1 { margin:0 0 var(--sp-6); font-size:var(--fs-title); font-weight:var(--fw-semibold); }
+.saved { border:var(--hairline); border-radius:var(--radius-sm); margin-bottom:var(--sp-6); overflow:hidden; }
+.saved button { display:flex; width:100%; align-items:center; gap:var(--sp-3); text-align:left;
+                padding:var(--sp-3) var(--sp-4); font-size:var(--fs-body); }
+.saved button:hover { background:var(--bg-hover); }
+.field { margin-bottom:var(--sp-5); }
+.field label { display:block; font-size:var(--fs-meta); color:var(--text-muted); margin-bottom:var(--sp-2); }
+.field .row { display:flex; gap:var(--sp-4); }
+input[type=text], input[type=password], input[type=number], select {
+  width:100%; height:28px; padding:0 var(--sp-4); font:inherit; color:var(--text-primary);
+  background:var(--bg-sunken); border:var(--hairline); border-radius:var(--radius-sm); }
+input:focus, select:focus { border-color:var(--border-strong); outline:var(--focus-ring); outline-offset:1px; }
+input[readonly] { color:var(--text-muted); }
+
+/* mockup chrome only — NOT extracted into assets/app.css; the hardcoded colours below are deliberate */
+.page { padding:var(--sp-7); display:flex; flex-direction:column; gap:var(--sp-6); align-items:flex-start; }
+.mock-toolbar { position:sticky; top:0; z-index:50; display:flex; flex-wrap:wrap; gap:var(--sp-6);
+                align-items:center; padding:var(--sp-4) var(--sp-6); background:#101317;
+                color:#e6e9ed; font-size:12px; border-bottom:1px solid #2f343b; }
+.mock-toolbar strong { font-weight:600; }
+.seg { display:inline-flex; border:1px solid #3d444d; border-radius:3px; overflow:hidden; }
+.seg button { padding:3px 8px; color:#b3bac2; font-size:12px; }
+.seg button[aria-pressed="true"] { background:#4d8df0; color:#0d1117; font-weight:600; }
+.stage { display:flex; flex-direction:column; gap:var(--sp-4); }
+.stage > h2 { margin:0; font-size:15px; font-weight:600; }
+.stage > p { margin:0; max-width:900px; color:var(--text-muted); font-size:12px; }
+.inv { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:var(--sp-5);
+       width:1280px; }
+.card { background:var(--bg-surface); border:var(--hairline); border-radius:var(--radius-md);
+        padding:var(--sp-5); }
+.card h3 { margin:0 0 var(--sp-4); font-size:var(--fs-meta); font-weight:var(--fw-semibold);
+           color:var(--text-secondary); }
+.card-row { display:flex; flex-wrap:wrap; gap:var(--sp-4); align-items:center; }
+.menu { background:var(--bg-surface); border:1px solid var(--border-strong);
+        border-radius:var(--radius-md); box-shadow:var(--shadow-modal); padding:var(--sp-2);
+        min-width:220px; }
+.menu button { display:flex; width:100%; align-items:center; gap:var(--sp-4); text-align:left;
+               padding:var(--sp-3) var(--sp-4); border-radius:var(--radius-sm);
+               font-size:var(--fs-body); }
+.menu button:hover { background:var(--bg-hover); }
+.menu button[disabled] { color:var(--text-disabled); }
+.menu button .kbd { margin-left:auto; color:var(--text-muted); font-size:var(--fs-meta); }
+.menu .danger { color:var(--danger); }
+.menu hr { border:0; border-top:var(--hairline); margin:var(--sp-2) 0; }
+.modal { background:var(--bg-surface); border:1px solid var(--border-strong);
+         border-radius:var(--radius-md); box-shadow:var(--shadow-modal); width:380px; }
+.modal header { padding:var(--sp-5) var(--sp-6); font-weight:var(--fw-semibold);
+                border-bottom:var(--hairline); }
+.modal .body { padding:var(--sp-6); }
+.modal footer { display:flex; justify-content:flex-end; gap:var(--sp-4);
+                padding:var(--sp-5) var(--sp-6); border-top:var(--hairline); }
+.toast { display:flex; align-items:flex-start; gap:var(--sp-4); width:340px; padding:var(--sp-5);
+         background:var(--toast-bg); border:1px solid var(--border-strong);
+         border-left:3px solid var(--toast-kind,var(--accent));
+         border-radius:var(--radius-md); box-shadow:var(--shadow-modal); }
+.toast--error { --toast-kind:var(--toast-error); }
+.toast--success { --toast-kind:var(--toast-success); }
+.toast .t-title { font-weight:var(--fw-medium); }
+.toast .t-body { color:var(--text-muted); font-size:var(--fs-meta); }
+.swatches { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr));
+            gap:var(--sp-4); width:1280px; }
+.sw { border:var(--hairline); border-radius:var(--radius-sm); overflow:hidden;
+      background:var(--bg-surface); }
+.sw .sw-chip { height:34px; background:var(--sw); }
+.sw .sw-name { padding:var(--sp-3) var(--sp-4); font-size:11px; font-family:var(--font-mono);
+               color:var(--text-secondary); }
+</style>
+</head>
+<body>
+
+<!-- ===================== icon sprite: single source SVG ===================== -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" class="icon--filled"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="8" y="5.5" width="3.2" height="13" rx="1" class="icon--filled"/><rect x="12.8" y="5.5" width="3.2" height="13" rx="1" class="icon--filled"/></symbol>
+<symbol id="i-stop-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><rect x="9.2" y="9.2" width="5.6" height="5.6" rx="1" class="icon--filled"/></symbol>
+<symbol id="i-circle-down" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v7"/><path d="M8.8 12.2 12 15.4l3.2-3.2"/></symbol>
+<symbol id="i-circle-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-7"/><path d="M8.8 11.8 12 8.6l3.2 3.2"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></symbol>
+<symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.4 12.2l2.6 2.6 4.6-5"/></symbol>
+<symbol id="i-alert-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.6v5.2"/><circle cx="12" cy="16.4" r=".9" class="icon--filled"/></symbol>
+<symbol id="i-spinner" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke-dasharray="30 20"/></symbol>
+<symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.6" class="icon--filled"/><circle cx="12" cy="12" r="1.6" class="icon--filled"/><circle cx="18" cy="12" r="1.6" class="icon--filled"/></symbol>
+<symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 11.5V5a1 1 0 0 1 1-1h6.5L20 12.5 12.5 20 4 11.5z"/><circle cx="8" cy="8" r="1.3"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><g><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1"/><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1" transform="rotate(45 12 12)"/><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1" transform="rotate(90 12 12)"/><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1" transform="rotate(135 12 12)"/><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1" transform="rotate(180 12 12)"/><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1" transform="rotate(225 12 12)"/><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1" transform="rotate(270 12 12)"/><rect x="10.9" y="2.6" width="2.2" height="3.6" rx="1" transform="rotate(315 12 12)"/></g></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="M14.6 14.6 20 20"/></symbol>
+<symbol id="i-panel-left" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3.4 9.5h17.2M3.4 14.5h17.2"/></symbol>
+<symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3.5h7.5L19 9v11.5H6z"/><path d="M13.5 3.5V9H19"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><circle cx="9.5" cy="9" r="3.2"/><path d="M4 19.5c0-3 2.5-5 5.5-5s5.5 2 5.5 5"/><path d="M16 6.4a3 3 0 0 1 0 5.8"/><path d="M17 14.8c2 .6 3.3 2.2 3.3 4.7"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5 17.5 17.5M17.5 6.5 6.5 17.5"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+<symbol id="i-pencil" viewBox="0 0 24 24"><path d="M5 19h3l10-10-3-3L5 16z"/><path d="M14.5 6.5 17.5 9.5"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 12.5h8L17 7"/></symbol>
+<symbol id="i-rotate-ccw" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.6-5.7"/><path d="M4.5 5v4.2h4.2"/></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6.5 9.5 12 15l5.5-5.5"/></symbol>
+<symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="M6.5 14.5 12 9l5.5 5.5"/></symbol>
+<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9.5 6.5 15 12l-5.5 5.5"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5h6l1.8 2.2h9.2v10.8h-17z"/></symbol>
+<symbol id="i-magnet" viewBox="0 0 24 24"><path d="M6 4.5v7a6 6 0 0 0 12 0v-7"/><path d="M6 9.5h4M14 9.5h4"/></symbol>
+<symbol id="i-grip" viewBox="0 0 24 24"><path d="M7 11h10M7 13.5h10"/></symbol>
+<symbol id="i-arrows-up-down" viewBox="0 0 24 24"><path d="M8.5 5.5v13M5.8 8.2 8.5 5.5l2.7 2.7"/><path d="M15.5 18.5v-13M12.8 15.8l2.7 2.7 2.7-2.7"/></symbol>
+</defs></svg>
+
+<!-- ===================== mockup review toolbar (not app UI) ===================== -->
+<div class="mock-toolbar">
+  <strong>rustmission — design mockup</strong>
+  <span>Theme</span>
+  <div class="seg" data-group="theme">
+    <button data-value="light" aria-pressed="true">light</button>
+    <button data-value="dark" aria-pressed="false">dark</button>
+    <button data-value="system" aria-pressed="false">system</button>
+  </div>
+  <span>display_size</span>
+  <div class="seg" data-group="size">
+    <button data-value="small" aria-pressed="false">small</button>
+    <button data-value="normal" aria-pressed="true">normal</button>
+    <button data-value="large" aria-pressed="false">large</button>
+  </div>
+  <span>display_compact</span>
+  <div class="seg" data-group="compact">
+    <button data-value="false" aria-pressed="true">off</button>
+    <button data-value="true" aria-pressed="false">on</button>
+  </div>
+  <span>sidebar_collapsed</span>
+  <div class="seg" data-group="sidebar">
+    <button data-value="expanded" aria-pressed="true">off</button>
+    <button data-value="collapsed" aria-pressed="false">on</button>
+  </div>
+  <span class="muted" style="color:#8b939c">review chrome only — do not port</span>
+</div>
+
+<div class="page">
+
+<!-- ===================== stage 1: torrents route ===================== -->
+<div class="stage">
+  <h2>/torrents — connected, details panel open</h2>
+  <p>Sidebar → action header → table → docked details → status footer, per docs/ui.md. The OS draws the
+     window frame and title bar; nothing here is a custom titlebar. Row status color comes from
+     <span class="mono">--row-status</span>, set per row from the status mapping in docs/architecture.md.</p>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="sb-brand">
+        <span class="sb-brand-name">rustmission</span>
+        <button class="btn btn--icon" title="Collapse sidebar"><svg class="icon"><use href="#i-panel-left"/></svg></button>
+      </div>
+      <div class="sb-scroll">
+        <div class="sb-section">
+          <div class="sb-section-title"><span>Status</span></div>
+          <button class="sb-item" aria-current="true"><span class="sb-dot" style="color:var(--text-secondary)"></span><span class="sb-label">All</span><span class="sb-count num">1,284</span></button>
+          <button class="sb-item"><span class="sb-dot" style="color:var(--st-downloading)"></span><span class="sb-label">Downloading</span><span class="sb-count num">12</span></button>
+          <button class="sb-item"><span class="sb-dot" style="color:var(--st-complete)"></span><span class="sb-label">Finished</span><span class="sb-count num">1,102</span></button>
+          <button class="sb-item"><span class="sb-dot" style="color:var(--st-seeding)"></span><span class="sb-label">Seeding</span><span class="sb-count num">214</span></button>
+          <button class="sb-item"><span class="sb-dot" style="color:var(--st-stopped)"></span><span class="sb-label">Stopped</span><span class="sb-count num">158</span></button>
+          <button class="sb-item"><span class="sb-dot" style="color:var(--st-error)"></span><span class="sb-label">Failed</span><span class="sb-count num">3</span></button>
+        </div>
+        <div class="sb-section">
+          <div class="sb-section-title"><span>Labels</span><svg class="icon"><use href="#i-chevron-down"/></svg></div>
+          <button class="sb-item"><span class="chip chip--none">No label</span><span class="sb-count num">640</span></button>
+          <button class="sb-item"><span class="chip" style="--chip-hue:210">linux</span><span class="sb-count num">312</span></button>
+          <button class="sb-item"><span class="chip" style="--chip-hue:280">movies</span><span class="sb-count num">208</span></button>
+          <button class="sb-item"><span class="chip" style="--chip-hue:150">music</span><span class="sb-count num">124</span></button>
+          <button class="sb-item"><span class="chip" style="--chip-hue:30">research</span><span class="sb-count num">42</span></button>
+        </div>
+        <div class="sb-section">
+          <div class="sb-section-title"><span>Trackers</span><svg class="icon"><use href="#i-chevron-down"/></svg></div>
+          <button class="sb-item"><svg class="icon"><use href="#i-globe"/></svg><span class="sb-label">tracker.example.com</span><span class="sb-count num">402</span></button>
+          <button class="sb-item"><svg class="icon"><use href="#i-globe"/></svg><span class="sb-label">tracker2.net</span><span class="sb-count num">188</span></button>
+          <button class="sb-item"><svg class="icon"><use href="#i-globe"/></svg><span class="sb-label">openbt.org</span><span class="sb-count num">96</span></button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="header">
+      <button class="btn btn--start"><svg class="icon icon--filled"><use href="#i-play"/></svg>Start</button>
+      <button class="btn btn--stop"><svg class="icon icon--filled"><use href="#i-pause"/></svg>Pause</button>
+      <button class="btn">More<svg class="icon"><use href="#i-chevron-down"/></svg></button>
+      <button class="btn"><svg class="icon"><use href="#i-tag"/></svg>Labels<svg class="icon"><use href="#i-chevron-down"/></svg></button>
+      <div class="header-right">
+        <label class="search"><svg class="icon"><use href="#i-search"/></svg><input type="text" placeholder="Search torrents…"></label>
+        <button class="btn btn--icon" title="Settings"><svg class="icon"><use href="#i-gear"/></svg></button>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="table-wrap">
+        <table class="grid">
+          <colgroup>
+            <col style="width:320px"><col style="width:88px"><col style="width:96px"><col style="width:96px">
+            <col style="width:120px"><col style="width:96px"><col style="width:132px"><col style="width:132px">
+          </colgroup>
+          <thead>
+            <tr>
+              <th aria-sort="ascending"><span class="th-inner">Name<svg class="icon sort-mark"><use href="#i-chevron-up"/></svg></span></th>
+              <th class="num"><span class="th-inner">Size</span></th>
+              <th class="num"><span class="th-inner">Down</span></th>
+              <th class="num"><span class="th-inner">Up</span></th>
+              <th class="num"><span class="th-inner">Progress</span></th>
+              <th><span class="th-inner">Label</span></th>
+              <th class="num"><span class="th-inner">Date Added</span></th>
+              <th class="num"><span class="th-inner">Date Completed</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-status="downloading" aria-selected="true" class="is-focus">
+              <td><span class="name-cell">ubuntu-24.04.1-desktop-amd64.iso</span></td>
+              <td class="num">5.9 GB</td><td class="num">11.2 MB/s</td><td class="num"></td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:68.4%"></span></span><span class="prog-text">68.4%</span></span></td>
+              <td><span class="chip" style="--chip-hue:210">linux</span></td>
+              <td class="num muted">2026-10-12 09:14</td><td class="num"></td>
+            </tr>
+            <tr data-status="seeding">
+              <td><span class="name-cell">debian-12.7.0-amd64-netinst.iso</span></td>
+              <td class="num">659 MB</td><td class="num"></td><td class="num">4.1 MB/s</td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:100%"></span></span><span class="prog-text">100.0%</span></span></td>
+              <td><span class="chip" style="--chip-hue:210">linux</span></td>
+              <td class="num muted">2026-10-11 21:02</td><td class="num muted">2026-10-11 21:40</td>
+            </tr>
+            <tr data-status="seeding">
+              <td><span class="name-cell">Big Buck Bunny (2008) 1080p x264</span></td>
+              <td class="num">1.4 GB</td><td class="num"></td><td class="num">2.7 MB/s</td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:100%"></span></span><span class="prog-text">100.0%</span></span></td>
+              <td><span class="chip" style="--chip-hue:280">movies</span></td>
+              <td class="num muted">2026-10-10 18:30</td><td class="num muted">2026-10-10 19:12</td>
+            </tr>
+            <tr data-status="complete">
+              <td><span class="name-cell">Fedora-Workstation-Live-x86_64-41.iso</span></td>
+              <td class="num">2.2 GB</td><td class="num"></td><td class="num"></td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:100%"></span></span><span class="prog-text">100.0%</span></span></td>
+              <td><span class="chip" style="--chip-hue:210">linux</span></td>
+              <td class="num muted">2026-10-09 08:11</td><td class="num muted">2026-10-09 08:44</td>
+            </tr>
+            <tr data-status="stopped">
+              <td><span class="name-cell">archlinux-2026.10.01-x86_64.iso</span></td>
+              <td class="num">1.1 GB</td><td class="num"></td><td class="num"></td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:41.2%"></span></span><span class="prog-text">41.2%</span></span></td>
+              <td><span class="chip" style="--chip-hue:210">linux</span></td>
+              <td class="num muted">2026-10-13 07:55</td><td class="num"></td>
+            </tr>
+            <tr data-status="error">
+              <td><span class="name-cell"><svg class="icon" style="color:var(--st-error)"><use href="#i-alert-circle"/></svg>Sintel.2010.2160p.WEB-DL</span></td>
+              <td class="num">3.8 GB</td><td class="num">1.4 MB/s</td><td class="num">320 KB/s</td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:12.9%"></span></span><span class="prog-text">12.9%</span></span></td>
+              <td><span class="chip" style="--chip-hue:280">movies</span></td>
+              <td class="num muted">2026-10-14 06:20</td><td class="num"></td>
+            </tr>
+            <tr data-status="queued">
+              <td><span class="name-cell">Tears.of.Steel.2012.1080p</span></td>
+              <td class="num">1.7 GB</td><td class="num"></td><td class="num"></td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill prog-fill--indeterminate"></span></span><span class="prog-text">0.0%</span></span></td>
+              <td><span class="chip" style="--chip-hue:280">movies</span></td>
+              <td class="num muted">2026-10-14 06:31</td><td class="num"></td>
+            </tr>
+            <tr data-status="verifying">
+              <td><span class="name-cell">linuxmint-22-cinnamon-64bit.iso</span></td>
+              <td class="num">2.9 GB</td><td class="num"></td><td class="num"></td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:87.3%"></span></span><span class="prog-text">87.3%</span></span></td>
+              <td><span class="chip" style="--chip-hue:210">linux</span></td>
+              <td class="num muted">2026-10-13 19:40</td><td class="num"></td>
+            </tr>
+            <tr data-status="seeding">
+              <td><span class="name-cell">Radiohead - In Rainbows (2007) [FLAC]</span></td>
+              <td class="num">412 MB</td><td class="num"></td><td class="num">1.1 MB/s</td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:100%"></span></span><span class="prog-text">100.0%</span></span></td>
+              <td><span class="chip" style="--chip-hue:150">music</span></td>
+              <td class="num muted">2026-10-08 12:04</td><td class="num muted">2026-10-08 12:31</td>
+            </tr>
+            <tr data-status="stopped">
+              <td><span class="name-cell">Blender.Open.Movies.Bundle</span></td>
+              <td class="num">6.2 GB</td><td class="num"></td><td class="num"></td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:55.6%"></span></span><span class="prog-text">55.6%</span></span></td>
+              <td><span class="chip chip--none">No label</span></td>
+              <td class="num muted">2026-10-12 22:18</td><td class="num"></td>
+            </tr>
+            <tr data-status="seeding">
+              <td><span class="name-cell">openSUSE-Leap-15.6-DVD-x86_64.iso</span></td>
+              <td class="num">4.1 GB</td><td class="num"></td><td class="num">8.9 MB/s</td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:100%"></span></span><span class="prog-text">100.0%</span></span></td>
+              <td><span class="chip" style="--chip-hue:210">linux</span></td>
+              <td class="num muted">2026-10-05 10:00</td><td class="num muted">2026-10-05 11:20</td>
+            </tr>
+            <tr data-status="downloading">
+              <td><span class="name-cell">dataset-imagenet-subset.tar</span></td>
+              <td class="num">18.4 GB</td><td class="num">6.8 MB/s</td><td class="num"></td>
+              <td><span class="prog"><span class="prog-track"><span class="prog-fill" style="--pct:3.1%"></span></span><span class="prog-text">3.1%</span></span></td>
+              <td><span class="chip" style="--chip-hue:30">research</span></td>
+              <td class="num muted">2026-10-14 05:02</td><td class="num"></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <section class="details">
+        <div class="details-grip" title="Drag to resize"><svg class="icon"><use href="#i-grip"/></svg></div>
+        <div class="details-head">
+          <button class="tab" aria-selected="true">Info</button>
+          <button class="tab" aria-selected="false">Files</button>
+          <button class="tab" aria-selected="false">Peers</button>
+          <button class="tab" aria-selected="false">Trackers</button>
+          <button class="btn btn--icon" style="margin-left:auto" title="Close"><svg class="icon"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="details-body">
+          <dl class="kv">
+            <dt>Name</dt><dd>ubuntu-24.04.1-desktop-amd64.iso</dd>
+            <dt>Status</dt><dd><span class="status" style="--row-status:var(--st-downloading)"><svg class="icon"><use href="#i-circle-down"/></svg>Downloading</span></dd>
+            <dt>Hash</dt><dd class="mono">3f9a1c74b8e05d26a4f1c9be7d30e582a61c4f9d</dd>
+            <dt>Ratio</dt><dd class="num">0.42</dd>
+            <dt>Size</dt><dd class="num">5.9 GB (4.0 GB downloaded)</dd>
+            <dt>Speed limits</dt><dd class="num">Down 20 MB/s · Up 2 MB/s</dd>
+            <dt>Location</dt><dd class="mono">/Volumes/Downloads</dd>
+            <dt>Peers</dt><dd class="num">34 of 118</dd>
+            <dt>Added</dt><dd class="num">2026-10-12 09:14</dd>
+            <dt>Seeds</dt><dd class="num">12 of 40</dd>
+            <dt>Completed</dt><dd class="muted">—</dd>
+            <dt>Tracker</dt><dd class="mono">tracker.example.com</dd>
+          </dl>
+        </div>
+      </section>
+    </div>
+
+    <div class="footer">
+      <span><b>Transmission 4.0.6</b></span><span class="sep"></span>
+      <span><svg class="icon" style="vertical-align:-3px"><use href="#i-circle-down"/></svg>
+        <b class="num">11.2 MB/s</b> <span class="num">(2.1 GB)</span></span>
+      <span><svg class="icon" style="vertical-align:-3px"><use href="#i-circle-up"/></svg>
+        <b class="num">5.3 MB/s</b> <span class="num">(940 MB)</span></span>
+      <span class="sep"></span>
+      <span>Free: <span class="num">412.6 GB</span></span>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== stage 2: welcome route ===================== -->
+<div class="stage">
+  <h2>/ — welcome, with saved servers above the form</h2>
+  <p>Shown when startup is "ask" and servers exist. Protocol, port, and path lock after a full URL is
+     pasted into Host, until Host is edited again.</p>
+  <div class="app app--welcome">
+    <div class="main welcome">
+      <div class="welcome-card">
+        <h1>Welcome to rustmission</h1>
+        <div class="saved">
+          <button><svg class="icon"><use href="#i-globe"/></svg>Transmission @ nas.local<span class="muted" style="margin-left:auto">default</span></button>
+          <button><svg class="icon"><use href="#i-globe"/></svg>Seedbox<span class="muted" style="margin-left:auto">used 2h ago</span></button>
+        </div>
+        <div class="field">
+          <label for="w-host">Host</label>
+          <input id="w-host" type="text" value="nas.local" placeholder="hostname or full URL">
+        </div>
+        <div class="field">
+          <label>Protocol</label>
+          <div class="row">
+            <select aria-label="Protocol"><option>http</option><option>https</option></select>
+            <input type="number" value="9091" aria-label="Port" style="width:110px">
+          </div>
+        </div>
+        <div class="field">
+          <label for="w-path">Path</label>
+          <div class="row">
+            <input id="w-path" type="text" value="/transmission/rpc">
+            <button class="btn" title="Reset path"><svg class="icon"><use href="#i-rotate-ccw"/></svg></button>
+          </div>
+        </div>
+        <div class="field"><label for="w-user">Username</label><input id="w-user" type="text" value="admin"></div>
+        <div class="field"><label for="w-pass">Password</label><input id="w-pass" type="password" value="hunter2"></div>
+        <button class="btn btn--start" style="width:100%;justify-content:center">Connect</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== stage 3: component inventory ===================== -->
+<div class="stage">
+  <h2>Component inventory</h2>
+  <p>Every component docs/design.md §7 lists, in its distinct states. This is the section to check when
+     a component's appearance is in question.</p>
+  <div class="inv">
+
+    <div class="card">
+      <h3>Buttons</h3>
+      <div class="card-row">
+        <button class="btn btn--start"><svg class="icon icon--filled"><use href="#i-play"/></svg>Start</button>
+        <button class="btn btn--stop"><svg class="icon icon--filled"><use href="#i-pause"/></svg>Pause</button>
+        <button class="btn">Cancel</button>
+        <button class="btn btn--icon"><svg class="icon"><use href="#i-gear"/></svg></button>
+        <button class="btn" disabled>Start</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Status text (six states)</h3>
+      <div class="card-row" style="flex-direction:column;align-items:flex-start;gap:6px">
+        <span class="status" style="--row-status:var(--st-downloading)"><svg class="icon"><use href="#i-circle-down"/></svg>Downloading</span>
+        <span class="status" style="--row-status:var(--st-seeding)"><svg class="icon"><use href="#i-circle-up"/></svg>Seeding</span>
+        <span class="status" style="--row-status:var(--st-queued)"><svg class="icon"><use href="#i-clock"/></svg>Queued to Verify</span>
+        <span class="status" style="--row-status:var(--st-error)"><svg class="icon"><use href="#i-alert-circle"/></svg>Downloading (error)</span>
+        <span class="status" style="--row-status:var(--st-complete)"><svg class="icon"><use href="#i-check-circle"/></svg>Completed</span>
+        <span class="status" style="--row-status:var(--st-stopped)"><svg class="icon"><use href="#i-stop-circle"/></svg>Stopped</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Progress bars</h3>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <span class="prog" style="--row-status:var(--st-downloading)"><span class="prog-track"><span class="prog-fill" style="--pct:68.4%"></span></span><span class="prog-text">68.4%</span></span>
+        <span class="prog" style="--row-status:var(--st-seeding)"><span class="prog-track"><span class="prog-fill" style="--pct:100%"></span></span><span class="prog-text">100.0%</span></span>
+        <span class="prog" style="--row-status:var(--st-queued)"><span class="prog-track"><span class="prog-fill prog-fill--indeterminate"></span></span><span class="prog-text">0.0%</span></span>
+        <span class="prog" style="--row-status:var(--st-error)"><span class="prog-track"><span class="prog-fill" style="--pct:12.9%"></span></span><span class="prog-text">12.9%</span></span>
+        <span class="prog" style="--row-status:var(--st-complete)"><span class="prog-track"><span class="prog-fill" style="--pct:100%"></span></span><span class="prog-text">100.0%</span></span>
+        <span class="prog" style="--row-status:var(--st-stopped)"><span class="prog-track"><span class="prog-fill" style="--pct:41.2%"></span></span><span class="prog-text">41.2%</span></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Label chips</h3>
+      <div class="card-row">
+        <span class="chip chip--none">No label</span>
+        <span class="chip" style="--chip-hue:210">linux</span>
+        <span class="chip" style="--chip-hue:280">movies</span>
+        <span class="chip" style="--chip-hue:150">music</span>
+        <span class="chip" style="--chip-hue:30">research</span>
+        <span class="chip" style="--chip-hue:0">overridden</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Table header cell, sort, resize</h3>
+      <div style="display:flex;gap:16px">
+        <span style="display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-meta);font-weight:600;color:var(--text-primary)">
+          Name<svg class="icon" style="color:var(--accent)"><use href="#i-chevron-up"/></svg></span>
+        <span style="display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-meta);font-weight:600;color:var(--text-secondary)">
+          Size<svg class="icon"><use href="#i-chevron-down"/></svg></span>
+        <span style="position:relative;display:inline-flex;align-items:center;height:24px;padding-right:8px;border-right:1px solid var(--accent)">
+          <span style="position:absolute;right:-2px;top:0;bottom:0;width:5px;background:var(--accent);opacity:.25"></span>
+          <span style="font-size:var(--fs-meta);color:var(--text-secondary)">resizing</span></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Row states</h3>
+      <div style="display:flex;flex-direction:column;gap:0;border:var(--hairline);border-radius:3px;overflow:hidden">
+        <div style="height:var(--row-h);display:flex;align-items:center;padding:0 8px;border-bottom:var(--hairline)">default</div>
+        <div style="height:var(--row-h);display:flex;align-items:center;padding:0 8px;background:var(--bg-hover);border-bottom:var(--hairline)">hover</div>
+        <div style="height:var(--row-h);display:flex;align-items:center;padding:0 8px;background:var(--bg-selected);border-bottom:var(--hairline)">selected, table focused</div>
+        <div style="height:var(--row-h);display:flex;align-items:center;padding:0 8px;background:var(--bg-selected-idle);border-bottom:var(--hairline)">selected, focus elsewhere</div>
+        <div style="height:var(--row-h);display:flex;align-items:center;padding:0 8px;outline:var(--focus-ring);outline-offset:-2px">keyboard focus</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Toasts</h3>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="toast toast--error">
+          <svg class="icon" style="color:var(--st-error)"><use href="#i-alert-circle"/></svg>
+          <div><div class="t-title">Invalid action</div>
+            <div class="t-body">The action could not be performed because the server responded with a faulty reply</div></div>
+          <svg class="icon muted" style="margin-left:auto"><use href="#i-x"/></svg>
+        </div>
+        <div class="toast toast--success">
+          <svg class="icon" style="color:var(--st-complete)"><use href="#i-check-circle"/></svg>
+          <div><div class="t-title">Torrent added</div><div class="t-body">ubuntu-24.04.1-desktop-amd64.iso</div></div>
+          <svg class="icon muted" style="margin-left:auto"><use href="#i-x"/></svg>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Connection-lost banner</h3>
+      <div class="banner" style="border-radius:3px">
+        <svg class="icon"><use href="#i-alert-circle"/></svg>Connection lost!
+      </div>
+      <h3 style="margin-top:12px">Slow sync (footer note only)</h3>
+      <span class="muted" style="font-size:var(--fs-meta)"><svg class="icon spin" style="vertical-align:-3px"><use href="#i-spinner"/></svg> Slow sync…</span>
+    </div>
+
+    <div class="card">
+      <h3>Destructive confirm modal</h3>
+      <div class="modal">
+        <header>Remove torrent and local data</header>
+        <div class="body">Delete the data for "ubuntu-24.04.1-desktop-amd64.iso"? This cannot be undone.</div>
+        <footer><button class="btn">Cancel</button><button class="btn btn--danger">Delete</button></footer>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Context menu</h3>
+      <div class="menu">
+        <button>Details<span class="kbd">⌘D</span></button>
+        <button>Start<span class="kbd">⌘⌥S</span></button>
+        <button>Pause<span class="kbd">⌘⌥P</span></button>
+        <button>Verify<span class="kbd">⌘⇧R</span></button>
+        <hr>
+        <button>Move Up Queue</button>
+        <button>Move Queue Down</button>
+        <button>Set Location</button>
+        <button>Set Label<span class="kbd">⌘L</span></button>
+        <hr>
+        <button class="danger">Remove → Torrent and Local Data<span class="kbd">⌘⌫</span></button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Empty, loading, and error states</h3>
+      <div class="empty-state" style="border:var(--hairline);border-radius:3px">No torrents match.</div>
+      <div class="empty-state" style="margin-top:8px">Select a torrent to view its details.</div>
+      <div class="empty-state" style="margin-top:8px"><svg class="icon spin"><use href="#i-spinner"/></svg>Loading…</div>
+      <div class="empty-state" style="margin-top:8px;color:var(--st-error)">
+        <svg class="icon"><use href="#i-alert-circle"/></svg>Client returned an invalid response.</div>
+    </div>
+
+    <div class="card">
+      <h3>Form controls</h3>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <input type="text" value="Text field">
+        <input type="text" value="Read-only" readonly>
+        <input type="text" value="Invalid" style="border-color:var(--st-error)">
+        <select><option>Select</option></select>
+        <div class="card-row">
+          <label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" checked>Checkbox</label>
+          <label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox">Unchecked</label>
+          <label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" disabled>Disabled</label>
+        </div>
+        <div class="card-row">
+          <span class="prog" style="width:44px;--row-status:var(--accent)"><span class="prog-track" style="height:14px"><span class="prog-fill" style="--pct:100%;border-radius:999px"></span></span></span>
+          <span class="muted" style="font-size:var(--fs-meta)">toggle (on)</span>
+          <span class="prog" style="width:44px;--row-status:var(--text-disabled)"><span class="prog-track" style="height:14px"><span class="prog-fill" style="--pct:0%"></span></span></span>
+          <span class="muted" style="font-size:var(--fs-meta)">toggle (off)</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Details tabs</h3>
+      <div style="display:flex;gap:12px;border-bottom:var(--hairline)">
+        <button class="tab" aria-selected="true">Info</button>
+        <button class="tab" aria-selected="false">Files</button>
+        <button class="tab" aria-selected="false">Peers</button>
+        <button class="tab" aria-selected="false">Trackers</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ===================== stage 4: token swatches ===================== -->
+<div class="stage">
+  <h2>Token swatches</h2>
+  <p>Rendered from the live custom properties, so a mismatch with docs/design.md §3 is visible here.
+     Switch the theme to compare both palettes.</p>
+  <div class="swatches" id="swatches"></div>
+</div>
+
+</div>
+
+<script>
+// Mockup chrome only. Sets the same root attributes the app sets from settings.
+(function () {
+  var root = document.documentElement;
+  var mq = window.matchMedia('(prefers-color-scheme: dark)');
+  var themeChoice = 'light';
+
+  function applyTheme() {
+    root.dataset.theme = themeChoice === 'system' ? (mq.matches ? 'dark' : 'light') : themeChoice;
+  }
+  mq.addEventListener('change', function () { if (themeChoice === 'system') applyTheme(); });
+
+  var attrFor = { theme: null, size: 'size', compact: 'compact', sidebar: 'sidebar' };
+
+  document.querySelectorAll('.seg').forEach(function (seg) {
+    seg.addEventListener('click', function (e) {
+      var btn = e.target.closest('button');
+      if (!btn) return;
+      var group = seg.dataset.group;
+      seg.querySelectorAll('button').forEach(function (b) {
+        b.setAttribute('aria-pressed', String(b === btn));
+      });
+      if (group === 'theme') { themeChoice = btn.dataset.value; applyTheme(); }
+      else { root.dataset[attrFor[group]] = btn.dataset.value; }
+    });
+  });
+
+  // swatches
+  var tokens = ['bg-app','bg-panel','bg-surface','bg-hover','bg-active','bg-selected',
+    'bg-selected-idle','bg-sunken','border','border-strong','text-primary','text-secondary',
+    'text-muted','text-disabled','accent','st-downloading','st-seeding','st-queued','st-error',
+    'st-complete','st-stopped','action-start','action-stop','danger','toast-bg','banner-bg',
+    'banner-text'];
+  var host = document.getElementById('swatches');
+  tokens.forEach(function (name) {
+    var el = document.createElement('div');
+    el.className = 'sw';
+    el.innerHTML = '<div class="sw-chip" style="--sw:var(--' + name + ')"></div>' +
+                   '<div class="sw-name">--' + name + '</div>';
+    host.appendChild(el);
+  });
+})();
+</script>
+</body>
+</html>
