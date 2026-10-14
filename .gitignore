@@ -5,3 +5,7 @@ bundle
 *.log
 settings.json
 settings.json.bak
+
+# Python bytecode from the Spec Kit scripts
+__pycache__/
+*.pyc
