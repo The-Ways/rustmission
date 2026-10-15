@@ -1,0 +1,24 @@
+[application]
+name = "rustmission"
+default_platform = "desktop"
+
+[web.app]
+title = "rustmission"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src", "assets"]
+
+[bundle]
+identifier = "info.theways.rustmission"
+publisher = "theways"
+name = "rustmission"
+category = "Utility"
+short_description = "A lightweight desktop client for a Transmission daemon"
+long_description = "rustmission is a small, native-feeling desktop client for a single Transmission daemon. It polls a slim torrent list, renders a windowed table, and keeps credentials in the operating system keychain."
+copyright = "MIT"
+icon = ["assets/icon.svg"]
+resources = ["assets/app.css"]
+
+[bundle.macos]
+minimum_system_version = "10.15"

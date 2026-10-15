@@ -1,0 +1,833 @@
+//! RPC transport behaviour: URL building, the 409 CSRF handshake, the strict
+//! success rule, and every documented error mapping (FR-002 - FR-006, FR-019).
+
+use std::time::Duration;
+
+use rustmission::persist::settings::{split_server_url, ServerProfile};
+use rustmission::transmission::client::{RpcClient, MISSING_VERSION, SESSION_HEADER};
+use rustmission::transmission::error::ErrorKind;
+use rustmission::transmission::map::{
+    action_request, add_request, add_step, added_torrent_id, details_fields, tracker_add_request,
+    tracker_edit_request, AddStep, FILES_FIELDS, INFO_EXTRA_FIELDS, PEERS_FIELDS, SLIM_FIELDS,
+    TRACKERS_FIELDS, TRACKER_LOOKUP_FIELDS, TRACKER_NOT_FOUND,
+};
+use rustmission::transmission::types::{
+    DetailsView, TorrentAction, TorrentId, TorrentSource, UploadOptions,
+};
+use serde_json::json;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn profile_for(server: &MockServer) -> ServerProfile {
+    let url = url::Url::parse(&server.uri()).expect("mock url");
+    ServerProfile {
+        host: url.host_str().expect("host").to_string(),
+        port: url.port().expect("port"),
+        protocol: "http".to_string(),
+        path: "/transmission/rpc".to_string(),
+        ..ServerProfile::default()
+    }
+}
+
+fn success_body(result: &str) -> serde_json::Value {
+    json!({ "result": result, "arguments": {} })
+}
+
+#[test]
+fn a_pasted_url_fills_protocol_host_port_and_path() {
+    let parts = split_server_url("https://nas.local:9091/transmission/rpc").expect("parsed");
+    assert_eq!(parts.protocol, "https");
+    assert_eq!(parts.host, "nas.local");
+    assert_eq!(parts.port, 9091);
+    assert_eq!(parts.path, "/transmission/rpc");
+
+    // No port and no path still produce the documented defaults.
+    let parts = split_server_url("http://127.0.0.1").expect("parsed");
+    assert_eq!(parts.protocol, "http");
+    assert_eq!(parts.host, "127.0.0.1");
+    assert_eq!(parts.port, 9091);
+    assert_eq!(parts.path, "/transmission/rpc");
+
+    // A bracketed IPv6 host keeps its address without the brackets.
+    let parts = split_server_url("http://[::1]:8080/rpc").expect("parsed");
+    assert_eq!(parts.host, "::1");
+    assert_eq!(parts.port, 8080);
+    assert_eq!(parts.path, "/rpc");
+
+    assert!(split_server_url("nas.local:9091").is_none());
+}
+
+#[test]
+fn the_endpoint_brackets_ipv6_and_collapses_duplicate_slashes() {
+    let profile = ServerProfile {
+        protocol: "https".to_string(),
+        host: "::1".to_string(),
+        port: 9091,
+        path: "//transmission//rpc".to_string(),
+        ..ServerProfile::default()
+    };
+    assert_eq!(profile.endpoint(), "https://[::1]:9091/transmission/rpc");
+
+    let profile = ServerProfile {
+        host: "nas.local".to_string(),
+        path: "   ".to_string(),
+        ..ServerProfile::default()
+    };
+    assert_eq!(profile.endpoint(), "http://nas.local:9091/transmission/rpc");
+
+    let profile = ServerProfile {
+        host: "nas.local".to_string(),
+        path: "transmission/rpc".to_string(),
+        ..ServerProfile::default()
+    };
+    assert_eq!(profile.endpoint(), "http://nas.local:9091/transmission/rpc");
+}
+
+#[tokio::test]
+async fn a_409_challenge_is_answered_once_with_the_identical_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/transmission/rpc"))
+        .respond_with(ResponseTemplate::new(409).insert_header(SESSION_HEADER, "abc123"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/transmission/rpc"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "version": "4.0.5" }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let info = client.connect().await.expect("connect");
+    assert_eq!(info.version, "4.0.5");
+
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 2, "exactly one retry");
+    assert_eq!(
+        requests[0].body, requests[1].body,
+        "the retry repeats the identical body"
+    );
+    assert_eq!(
+        requests[1]
+            .headers
+            .get(SESSION_HEADER)
+            .and_then(|value| value.to_str().ok()),
+        Some("abc123")
+    );
+    assert!(
+        requests[0].headers.get(SESSION_HEADER).is_none(),
+        "the first attempt carries no session id"
+    );
+}
+
+#[tokio::test]
+async fn a_second_409_is_an_error_and_not_a_third_attempt() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(409).insert_header(SESSION_HEADER, "abc123"))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Response);
+    assert_eq!(server.received_requests().await.expect("requests").len(), 2);
+}
+
+#[tokio::test]
+async fn unauthorized_maps_to_authentication() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), Some("wrong")).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Authentication);
+    assert_eq!(error.kind.sentence(), "Incorrect username or password.");
+}
+
+#[tokio::test]
+async fn only_the_success_result_is_success() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("no such method")))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Response);
+}
+
+#[tokio::test]
+async fn a_duplicate_torrent_result_stays_visible_to_the_caller() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("torrent-duplicate")))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let reply = client
+        .call(
+            "torrent-add",
+            json!({ "filename": "magnet:?xt=urn:btih:abc" }),
+        )
+        .await
+        .expect("transport");
+    assert_eq!(reply.result, "torrent-duplicate");
+    assert!(!reply.is_success());
+}
+
+#[tokio::test]
+async fn a_missing_version_is_reported() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("success")))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let error = client.connect().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Response);
+    assert_eq!(error.detail, MISSING_VERSION);
+}
+
+#[tokio::test]
+async fn a_server_error_maps_to_server() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Server);
+}
+
+#[tokio::test]
+async fn a_malformed_reply_maps_to_response() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("this is not json"))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Response);
+}
+
+#[tokio::test]
+async fn a_reply_without_a_result_field_maps_to_response() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "arguments": {} })))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Response);
+}
+
+#[tokio::test]
+async fn a_closed_port_maps_to_unreachable() {
+    let profile = ServerProfile {
+        host: "127.0.0.1".to_string(),
+        port: 1,
+        ..ServerProfile::default()
+    };
+    let client = RpcClient::new(&profile, None).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Unreachable);
+}
+
+#[tokio::test]
+async fn a_slow_daemon_maps_to_timeout() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_millis(600))
+                .set_body_json(success_body("success")),
+        )
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let error = client
+        .call_with_timeout("session-get", json!({}), Duration::from_millis(80))
+        .await
+        .expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Timeout);
+}
+
+#[tokio::test]
+async fn an_unusable_host_maps_to_address() {
+    let profile = ServerProfile {
+        host: "not a host".to_string(),
+        port: 9091,
+        ..ServerProfile::default()
+    };
+    let client = RpcClient::new(&profile, None).expect("client");
+    let error = client.session_get().await.expect_err("must fail");
+    assert_eq!(error.kind, ErrorKind::Address);
+}
+
+#[tokio::test]
+async fn credentials_are_sent_as_http_basic() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "version": "4.0.5" }
+        })))
+        .mount(&server)
+        .await;
+
+    let mut profile = profile_for(&server);
+    profile.username = "admin".to_string();
+    let client = RpcClient::new(&profile, Some("hunter2")).expect("client");
+    client.connect().await.expect("connect");
+
+    let requests = server.received_requests().await.expect("requests");
+    let authorization = requests[0]
+        .headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    // base64("admin:hunter2")
+    assert_eq!(authorization, "Basic YWRtaW46aHVudGVyMg==");
+}
+
+#[tokio::test]
+async fn the_connect_timeout_is_shorter_than_the_request_timeout() {
+    assert_eq!(
+        rustmission::transmission::client::CONNECT_TIMEOUT,
+        Duration::from_secs(10)
+    );
+    assert_eq!(
+        rustmission::transmission::client::REQUEST_TIMEOUT,
+        Duration::from_secs(30)
+    );
+}
+// ---------------------------------------------------------------------------
+// Action bodies (T047, FR-063 - FR-066, FR-093)
+// ---------------------------------------------------------------------------
+
+fn ids() -> Vec<TorrentId> {
+    vec![TorrentId::from("aaa"), TorrentId::from("bbb")]
+}
+
+#[test]
+fn simple_actions_use_the_documented_method_and_carry_the_ids() {
+    let cases = [
+        (TorrentAction::Start, "torrent-start"),
+        (TorrentAction::Stop, "torrent-stop"),
+        (TorrentAction::Verify, "torrent-verify"),
+        (TorrentAction::QueueUp, "queue-move-up"),
+        (TorrentAction::QueueDown, "queue-move-down"),
+    ];
+    for (action, method) in cases {
+        let (sent, arguments) = action_request(&action, &ids());
+        assert_eq!(sent, method);
+        assert_eq!(arguments, json!({ "ids": ["aaa", "bbb"] }));
+    }
+}
+
+#[test]
+fn pause_all_and_resume_all_omit_the_ids() {
+    let (method, arguments) = action_request(&TorrentAction::Stop, &[]);
+    assert_eq!(method, "torrent-stop");
+    assert_eq!(arguments, json!({}));
+
+    let (method, arguments) = action_request(&TorrentAction::Start, &[]);
+    assert_eq!(method, "torrent-start");
+    assert_eq!(arguments, json!({}));
+}
+
+#[test]
+fn removing_alone_never_asks_for_the_local_data() {
+    let (method, arguments) = action_request(&TorrentAction::Remove, &ids());
+    assert_eq!(method, "torrent-remove");
+    assert_eq!(arguments, json!({ "ids": ["aaa", "bbb"] }));
+    assert!(arguments.get("delete-local-data").is_none());
+
+    let (method, arguments) = action_request(&TorrentAction::RemoveWithData, &ids());
+    assert_eq!(method, "torrent-remove");
+    assert_eq!(
+        arguments,
+        json!({ "ids": ["aaa", "bbb"], "delete-local-data": true })
+    );
+}
+
+#[test]
+fn setting_a_location_moves_the_data() {
+    let (method, arguments) = action_request(
+        &TorrentAction::SetLocation {
+            location: "/data/tv".to_string(),
+        },
+        &ids(),
+    );
+    assert_eq!(method, "torrent-set-location");
+    assert_eq!(
+        arguments,
+        json!({ "ids": ["aaa", "bbb"], "location": "/data/tv", "move": true })
+    );
+}
+
+#[test]
+fn a_label_is_a_one_element_list_and_clearing_sends_an_empty_one() {
+    let (method, arguments) = action_request(
+        &TorrentAction::SetLabel {
+            label: Some("linux".to_string()),
+        },
+        &ids(),
+    );
+    assert_eq!(method, "torrent-set");
+    assert_eq!(
+        arguments,
+        json!({ "ids": ["aaa", "bbb"], "labels": ["linux"] })
+    );
+
+    let (_, arguments) = action_request(&TorrentAction::SetLabel { label: None }, &ids());
+    assert_eq!(arguments, json!({ "ids": ["aaa", "bbb"], "labels": [] }));
+}
+
+#[test]
+fn speed_limits_follow_the_limited_rules_and_blanks_stay_untouched() {
+    let (method, arguments) = action_request(
+        &TorrentAction::SetSpeedLimits {
+            download_kbps: Some(100),
+            upload_kbps: Some(50),
+        },
+        &ids(),
+    );
+    assert_eq!(method, "torrent-set");
+    assert_eq!(
+        arguments,
+        json!({
+            "ids": ["aaa", "bbb"],
+            "downloadLimit": 100,
+            "downloadLimited": true,
+            "uploadLimit": 50,
+            "uploadLimited": true,
+        })
+    );
+
+    // Zero clears the direction; a blank field leaves it alone (FR-065).
+    let (_, arguments) = action_request(
+        &TorrentAction::SetSpeedLimits {
+            download_kbps: Some(0),
+            upload_kbps: None,
+        },
+        &ids(),
+    );
+    assert_eq!(
+        arguments,
+        json!({ "ids": ["aaa", "bbb"], "downloadLimit": 0, "downloadLimited": false })
+    );
+}
+
+#[test]
+fn a_ratio_limit_turns_the_mode_on() {
+    let (method, arguments) = action_request(&TorrentAction::SetRatio { limit: 2.5 }, &ids());
+    assert_eq!(method, "torrent-set");
+    assert_eq!(
+        arguments,
+        json!({ "ids": ["aaa", "bbb"], "seedRatioMode": 1, "seedRatioLimit": 2.5 })
+    );
+}
+
+#[test]
+fn file_priorities_split_wanted_from_unwanted() {
+    let (method, arguments) = action_request(
+        &TorrentAction::SetFilePriorities {
+            wanted: vec![0],
+            unwanted: vec![1],
+            low: vec![2],
+            normal: vec![3],
+            high: vec![4],
+        },
+        &ids(),
+    );
+    assert_eq!(method, "torrent-set");
+    assert_eq!(
+        arguments,
+        json!({
+            "ids": ["aaa", "bbb"],
+            "files-wanted": [0, 2, 3, 4],
+            "files-unwanted": [1],
+            "priority-low": [2],
+            "priority-normal": [3],
+            "priority-high": [4],
+        })
+    );
+
+    // Skip carries no priority value at all (FR-093).
+    let (_, arguments) = action_request(
+        &TorrentAction::SetFilePriorities {
+            wanted: Vec::new(),
+            unwanted: vec![7],
+            low: Vec::new(),
+            normal: Vec::new(),
+            high: Vec::new(),
+        },
+        &ids(),
+    );
+    assert_eq!(
+        arguments,
+        json!({ "ids": ["aaa", "bbb"], "files-unwanted": [7] })
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The add handshake over the wire (T059, FR-075 - FR-082)
+// ---------------------------------------------------------------------------
+
+/// Run the whole add handshake exactly as the worker does: the add itself,
+/// then - and only then - the follow-up the reply calls for.
+async fn add_requests(
+    server: &MockServer,
+    reply: serde_json::Value,
+) -> (Vec<wiremock::Request>, AddStep) {
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .mount(server)
+        .await;
+    let client = RpcClient::new(&profile_for(server), None).expect("client");
+    let source = TorrentSource::Magnet("magnet:?xt=urn:btih:abc".to_string());
+    let request = add_request(&source, &options_with_follow_up());
+    let answer = client
+        .call(&request.method, request.arguments.clone())
+        .await
+        .expect("add");
+    let step = add_step(&request, &answer.result, &answer.arguments);
+    if let AddStep::FollowUp(arguments) = &step {
+        client
+            .call("torrent-set", arguments.clone())
+            .await
+            .expect("follow-up");
+    }
+    let sent = server.received_requests().await.expect("requests");
+    (sent, step)
+}
+
+fn options_with_follow_up() -> UploadOptions {
+    UploadOptions {
+        peer_limit: Some(50),
+        sequential: true,
+        ..UploadOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn a_plain_add_is_one_post_and_reports_the_new_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "torrent-added": { "id": 9, "hashString": "abc" } }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let source = TorrentSource::Magnet("magnet:?xt=urn:btih:abc".to_string());
+    let request = add_request(&source, &UploadOptions::default());
+    assert!(request.follow_up.is_none(), "no options means no follow-up");
+    let reply = client
+        .call(&request.method, request.arguments)
+        .await
+        .expect("add");
+
+    assert!(reply.is_success());
+    assert_eq!(added_torrent_id(&reply.arguments), Some(9));
+    let sent = server.received_requests().await.expect("requests");
+    assert_eq!(sent.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
+    assert_eq!(body["method"], json!("torrent-add"));
+    assert_eq!(
+        body["arguments"]["filename"],
+        json!("magnet:?xt=urn:btih:abc")
+    );
+    // The magnet itself is never echoed back as a metainfo blob.
+    assert!(body["arguments"].get("metainfo").is_none());
+}
+
+#[tokio::test]
+async fn an_add_with_options_sends_the_follow_up_set_second() {
+    let server = MockServer::start().await;
+    let (sent, step) = add_requests(
+        &server,
+        json!({
+            "result": "success",
+            "arguments": { "torrent-added": { "id": 9, "hashString": "abc" } }
+        }),
+    )
+    .await;
+
+    assert!(
+        matches!(step, AddStep::FollowUp(_)),
+        "a follow-up is required"
+    );
+    assert_eq!(sent.len(), 2, "the add plus one follow-up");
+    let add: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
+    assert_eq!(add["method"], json!("torrent-add"));
+    let follow: serde_json::Value = serde_json::from_slice(&sent[1].body).expect("json");
+    assert_eq!(follow["method"], json!("torrent-set"));
+    // The follow-up addresses the numeric id the daemon just reported.
+    assert_eq!(follow["arguments"]["ids"], json!([9]));
+    assert_eq!(follow["arguments"]["peer-limit"], json!(50));
+    assert_eq!(follow["arguments"]["sequentialDownload"], json!(true));
+    assert_eq!(follow["arguments"]["sequential_download"], json!(true));
+}
+
+#[tokio::test]
+async fn a_duplicate_add_never_triggers_a_follow_up() {
+    let server = MockServer::start().await;
+    let (sent, step) = add_requests(
+        &server,
+        json!({
+            "result": "duplicate",
+            "arguments": { "torrent-duplicate": { "id": 9, "hashString": "abc" } }
+        }),
+    )
+    .await;
+
+    // "duplicate" is its own outcome, never the success result.
+    assert_eq!(step, AddStep::Duplicate);
+    assert_eq!(sent.len(), 1, "no follow-up for a duplicate");
+}
+
+#[tokio::test]
+async fn a_successful_add_without_an_id_is_reported_as_missing() {
+    let server = MockServer::start().await;
+    let (sent, step) = add_requests(&server, json!({ "result": "success", "arguments": {} })).await;
+
+    assert_eq!(step, AddStep::MissingId);
+    // The follow-up is never sent when the id is unknown.
+    assert_eq!(sent.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// The details views and the tracker commands (T067, FR-090, FR-093, FR-096)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_info_request_carries_the_slim_fields_plus_the_documented_additions() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "torrents": [] }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let fields = details_fields(DetailsView::Info);
+    client
+        .call(
+            "torrent-get",
+            json!({ "ids": ["abc"], "fields": fields.clone() }),
+        )
+        .await
+        .expect("info");
+
+    // Every slim field and every documented addition is asked for.
+    for field in SLIM_FIELDS.iter().chain(INFO_EXTRA_FIELDS.iter()) {
+        assert!(fields.contains(&field.to_string()), "missing {field}");
+    }
+    // The expensive per-file and per-peer arrays belong to their own views.
+    for excluded in ["files", "fileStats", "peers", "priorities", "wanted"] {
+        assert!(
+            !fields.contains(&excluded.to_string()),
+            "the Info view must not ask for {excluded}"
+        );
+    }
+
+    let sent = server.received_requests().await.expect("requests");
+    let body: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
+    assert_eq!(body["method"], json!("torrent-get"));
+    assert_eq!(body["arguments"]["ids"], json!(["abc"]));
+    assert_eq!(body["arguments"]["fields"], json!(fields));
+}
+
+#[tokio::test]
+async fn the_files_peers_and_trackers_views_each_ask_for_their_own_fields() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "torrents": [] }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    for (view, expected) in [
+        (DetailsView::Files, FILES_FIELDS.to_vec()),
+        (DetailsView::Peers, PEERS_FIELDS.to_vec()),
+        (DetailsView::Trackers, TRACKERS_FIELDS.to_vec()),
+    ] {
+        let fields = details_fields(view);
+        assert_eq!(fields, expected, "{view:?} asks for its own set");
+        client
+            .call("torrent-get", json!({ "ids": ["abc"], "fields": fields }))
+            .await
+            .expect("view");
+    }
+
+    let sent = server.received_requests().await.expect("requests");
+    assert_eq!(sent.len(), 3);
+    let files: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
+    assert_eq!(
+        files["arguments"]["fields"],
+        json!(["files", "fileStats", "priorities", "wanted"])
+    );
+    let peers: serde_json::Value = serde_json::from_slice(&sent[1].body).expect("json");
+    assert_eq!(peers["arguments"]["fields"], json!(["peers"]));
+    let trackers: serde_json::Value = serde_json::from_slice(&sent[2].body).expect("json");
+    assert_eq!(trackers["arguments"]["fields"], json!(["trackerStats"]));
+}
+
+#[tokio::test]
+async fn the_info_view_never_asks_for_the_same_field_twice() {
+    let fields = details_fields(DetailsView::Info);
+    let mut sorted = fields.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), fields.len(), "no field is requested twice");
+}
+
+#[tokio::test]
+async fn a_tracker_is_added_with_its_announce_url() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("success")))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    let torrent = TorrentId::from("abc");
+    let (method, arguments) = tracker_add_request(&torrent, "http://tracker.example.com/announce");
+    let reply = client.call(&method, arguments).await.expect("tracker add");
+    assert!(reply.is_success());
+
+    let sent = server.received_requests().await.expect("requests");
+    let body: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
+    assert_eq!(body["method"], json!("torrent-set"));
+    assert_eq!(
+        body["arguments"]["trackerAdd"],
+        json!(["http://tracker.example.com/announce"])
+    );
+    // A torrent-set without ids would be applied to every torrent, so the
+    // command always names the one it came from.
+    assert_eq!(body["arguments"]["ids"], json!(["abc"]));
+}
+
+#[tokio::test]
+async fn a_tracker_edit_resolves_the_id_from_the_announce_url() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("success")))
+        .mount(&server)
+        .await;
+
+    let client = RpcClient::new(&profile_for(&server), None).expect("client");
+    // The lookup asks for the tracker list, then the edit addresses the id.
+    let document = json!({
+        "trackers": [
+            { "id": 4, "announce": "http://old.example.com/announce", "tier": 0 },
+            { "id": 7, "announce": "http://other.example.com/announce", "tier": 1 }
+        ]
+    });
+    let torrent = TorrentId::from("abc");
+    let (method, arguments) = tracker_edit_request(
+        &torrent,
+        &document,
+        "http://old.example.com/announce",
+        Some("http://new.example.com/announce"),
+    )
+    .expect("resolved");
+    assert_eq!(method, "torrent-set");
+    assert_eq!(arguments["ids"], json!(["abc"]));
+    assert_eq!(
+        arguments["trackerReplace"],
+        json!([4, "http://new.example.com/announce"])
+    );
+
+    client
+        .call(
+            "torrent-get",
+            json!({ "ids": ["abc"], "fields": TRACKER_LOOKUP_FIELDS }),
+        )
+        .await
+        .expect("lookup");
+    client.call(&method, arguments).await.expect("edit");
+
+    let sent = server.received_requests().await.expect("requests");
+    let lookup: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
+    assert_eq!(lookup["arguments"]["fields"], json!(["trackers"]));
+    let edit: serde_json::Value = serde_json::from_slice(&sent[1].body).expect("json");
+    assert_eq!(edit["method"], json!("torrent-set"));
+    assert_eq!(
+        edit["arguments"]["trackerReplace"],
+        json!([4, "http://new.example.com/announce"])
+    );
+}
+
+#[tokio::test]
+async fn a_tracker_remove_resolves_the_id_from_the_announce_url() {
+    let document = json!({
+        "trackers": [{ "id": 4, "announce": "http://old.example.com/announce" }]
+    });
+    let torrent = TorrentId::from("abc");
+    let (method, arguments) =
+        tracker_edit_request(&torrent, &document, "http://old.example.com/announce", None)
+            .expect("resolved");
+    assert_eq!(method, "torrent-set");
+    assert_eq!(arguments["ids"], json!(["abc"]));
+    assert_eq!(arguments["trackerRemove"], json!([4]));
+    // A remove never sends a replacement URL.
+    assert!(arguments.get("trackerReplace").is_none());
+}
+
+#[tokio::test]
+async fn an_announce_url_that_is_not_in_the_torrent_is_reported_as_not_found() {
+    let document = json!({
+        "trackers": [{ "id": 4, "announce": "http://old.example.com/announce" }]
+    });
+    let torrent = TorrentId::from("abc");
+    let edit = tracker_edit_request(
+        &torrent,
+        &document,
+        "http://missing.example.com/announce",
+        Some("http://new.example.com/announce"),
+    );
+    assert_eq!(edit.unwrap_err(), TRACKER_NOT_FOUND);
+
+    let remove = tracker_edit_request(
+        &torrent,
+        &document,
+        "http://missing.example.com/announce",
+        None,
+    );
+    assert_eq!(remove.unwrap_err(), TRACKER_NOT_FOUND);
+
+    // A torrent with no trackers at all fails the same way.
+    let empty = json!({ "trackers": [] });
+    assert!(
+        tracker_edit_request(&torrent, &empty, "http://old.example.com/announce", None).is_err()
+    );
+}

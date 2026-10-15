@@ -1,0 +1,1056 @@
+/* ==========================================================================
+   assets/app.css — rustmission
+   The ONLY stylesheet in the application (one file, no @import, no web fonts,
+   no CSS-in-JS, no runtime style injection). Every colour, size and duration is
+   a custom property declared below; component rules never write a literal colour.
+
+   Theme mechanism
+     :root                                  -> light token set (default)
+     [data-theme="dark"]                    -> dark token set
+     @media (prefers-color-scheme: dark)
+       [data-theme="system"]                -> dark token set (see the very end
+                                               of this file)
+   The root element also carries data-size / data-compact / data-sidebar, which
+   drive the shared metrics. Row height is a single constant (--row-height) so the
+   virtualised table can compute offsets without measuring; compact listings only
+   reduce cell padding.
+
+   Performance contract: nothing inside the table body transitions, blurs or
+   filters. Rows are absolutely positioned and only their background changes.
+   ========================================================================== */
+/* ==========================================================================
+   1. Theme tokens — light (default, also [data-theme="light"])
+   ========================================================================== */
+:root {
+  /* surfaces */ --bg: #f6f7f9; --bg-elevated: #ffffff; --bg-inset: #eceff3; --bg-panel: #eef0f3; --hover-bg: #e8ebef; --active-bg: #dee2e8;
+  --selection-bg: #d8e6fb; --selection-bg-idle: #e6e9ee; --row-alt: #fbfcfd; /* text */ --fg: #1c2024; --fg-muted: #4a5259; --fg-subtle: #737c85;
+  --fg-disabled: #a3abb3; /* lines */ --border: #d9dde3; --border-strong: #c2c8d0; /* brand + feedback */ --accent: #2f6fd0; --accent-fg: #ffffff;
+  --success: #1a7f4b; --warning: #8a6d00; --danger: #c0392b;
+  /* torrent status (the only saturated colours in the UI) */ --status-downloading: #1f6feb; --status-seeding: #b45309; --status-queued: #8a6d00;
+  --status-error: #c0392b; --status-complete: #1a7f4b; --status-stopped: #6b7280; /* actions, notices */ --action-start: #1f7a4d;
+  --action-stop: #b33a2e; --action-text: #ffffff; --progress-track: var(--bg-inset); --banner-bg: #fdecea; --banner-text: #8c2f22;
+  --toast-bg: #ffffff; --toast-error: var(--status-error); --toast-info: var(--accent); --toast-success: var(--status-complete); --chip-bg-tint: 14%; --chip-hue-default: 220; --chip-sat: 62%; --chip-bg-lightness: 45%;
+  --chip-fg-lightness: 30%; /* depth + focus */ --shadow: 0 8px 24px rgb(0 0 0 / 0.18); --scrim: rgb(0 0 0 / 0.38); --focus-ring: 2px solid var(--accent);
+  /* shape */ --radius: 5px; --radius-sm: 3px; --radius-pill: 999px; /* space scale */ --space-1: 2px; --space-2: 4px; --space-3: 6px; --space-4: 8px;
+  --space-5: 12px; --space-6: 16px; /* type */ --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; --fs-root: 13px; --fs-body: 1em; --fs-meta: 0.846em; --fs-title: 1.077em;
+  --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600; --lh-tight: 1.25; --lh-normal: 1.45; /* metrics */ --row-height: 28px;
+  --header-height: 32px; --sidebar-width: 208px; --sidebar-width-collapsed: 44px; --details-min-height: 160px; --details-max-height: 70vh;
+  --footer-height: 28px; --col-min-width: 48px; --resize-handle-width: 5px; --icon-size: 16px; --icon-stroke: 1.5;
+  /* motion (never used inside the table body) */ --dur-fast: 100ms; --dur-med: 160ms; --ease: cubic-bezier(0.2, 0, 0.2, 1); color-scheme: light;
+}
+/* ==========================================================================
+   2. Theme tokens — dark
+   ========================================================================== */
+[data-theme="dark"] {
+  --bg: #16181c; --bg-elevated: #212429; --bg-inset: #191c20; --bg-panel: #1c1f24; --hover-bg: #2a2f36; --active-bg: #333941; --selection-bg: #24384f;
+  --selection-bg-idle: #2a2f36; --row-alt: #1d2025; --fg: #e6e9ed; --fg-muted: #b3bac2; --fg-subtle: #8b939c; --fg-disabled: #5c646d;
+  --border: #2f343b; --border-strong: #3d444d; --accent: #4d8df0; --accent-fg: #0d1117; --success: #56d364; --warning: #e3b341; --danger: #f0836f;
+  --status-downloading: #58a6ff; --status-seeding: #f0a04b; --status-queued: #e3b341; --status-error: #f0836f; --status-complete: #56d364;
+  --status-stopped: #9aa4af; --action-start: #2ea043; --action-stop: #cf4033; --action-text: #ffffff; --banner-bg: #3a2320; --banner-text: #f0b0a4;
+  --toast-bg: #24282e; --chip-fg-lightness: 72%; --shadow: 0 8px 24px rgb(0 0 0 / 0.55); --scrim: rgb(0 0 0 / 0.6);
+  color-scheme: dark;
+}
+/* Shared metric switches driven by the root attributes (docs/design.md §2). */
+:root[data-size="small"] {
+  --fs-root: 12px;
+}
+:root[data-size="large"] {
+  --fs-root: 15px;
+}
+:root[data-sidebar="collapsed"] {
+  --sidebar-width: var(--sidebar-width-collapsed);
+}
+/* ==========================================================================
+   3. Reset and base
+   ========================================================================== */
+* {
+  box-sizing: border-box;
+}
+html, body, #main {
+  height: 100%; margin: 0; padding: 0; overflow: hidden;
+}
+html {
+  font-family: var(--font-ui); font-size: var(--fs-root);
+}
+body {
+  background: var(--bg); color: var(--fg); font-size: var(--fs-body); line-height: var(--lh-normal); -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeSpeed;
+}
+button {
+  font: inherit; color: inherit; background: none; border: 0; cursor: pointer;
+}
+input, select, textarea {
+  font: inherit;
+}
+:focus-visible {
+  outline: var(--focus-ring); outline-offset: 1px;
+}
+/* ==========================================================================
+   4. Icons and small utilities
+   ========================================================================== */
+.icon {
+  width: var(--icon-size); height: var(--icon-size); flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke);
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.icon--filled {
+  fill: currentColor; stroke: none;
+}
+.icon--muted {
+  color: var(--fg-subtle);
+}
+.spin {
+  animation: rm-spin 800ms linear infinite;
+}
+@keyframes rm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.mono {
+  font-family: var(--font-mono); font-size: var(--fs-meta);
+}
+.muted {
+  color: var(--fg-subtle);
+}
+.truncate {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* ==========================================================================
+   5. App shell
+   ========================================================================== */
+.app-root {
+  display: flex; flex-direction: column; height: 100vh; min-height: 0; overflow: hidden; background: var(--bg); color: var(--fg);
+}
+.app-root > * {
+  min-height: 0;
+}
+/* A modal never changes the shell geometry: it still fills the viewport. */
+.app-root--modal-open {
+  height: 100vh; overflow: hidden;
+}
+/* ==========================================================================
+   6. Buttons
+   ========================================================================== */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: 26px; padding: 0 var(--space-5);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); color: var(--fg); font-weight: var(--fw-medium);
+  line-height: var(--lh-tight); white-space: nowrap; transition: background var(--dur-fast) var(--ease);
+}
+.btn:hover {
+  background: var(--hover-bg);
+}
+.btn:active {
+  background: var(--active-bg);
+}
+.btn:disabled, .btn[disabled] {
+  color: var(--fg-disabled); background: var(--bg-elevated); border-color: var(--border); cursor: default;
+}
+.btn--primary {
+  background: var(--accent); border-color: transparent; color: var(--accent-fg);
+}
+.btn--primary:hover {
+  background: var(--accent); filter: brightness(1.08);
+}
+.btn--danger {
+  background: var(--danger); border-color: transparent; color: var(--accent-fg);
+}
+.btn--danger:hover {
+  background: var(--danger); filter: brightness(1.08);
+}
+.btn--start {
+  background: var(--action-start); border-color: transparent; color: var(--action-text);
+}
+.btn--start:hover {
+  background: var(--action-start); filter: brightness(1.08);
+}
+.btn--stop {
+  background: var(--action-stop); border-color: transparent; color: var(--action-text);
+}
+.btn--stop:hover {
+  background: var(--action-stop); filter: brightness(1.08);
+}
+.btn--ghost {
+  background: transparent; border-color: transparent; color: var(--fg-muted);
+}
+.btn--ghost:hover {
+  background: var(--hover-bg); color: var(--fg);
+}
+.btn--icon {
+  padding: 0 var(--space-3); color: var(--fg-muted);
+}
+.btn--icon:hover {
+  color: var(--fg);
+}
+.btn--small {
+  height: 22px; padding: 0 var(--space-4); font-size: var(--fs-meta);
+}
+/* ==========================================================================
+   7. Form fields and controls
+   ========================================================================== */
+.field {
+  margin-bottom: var(--space-5);
+}
+.field__label {
+  display: block; margin-bottom: var(--space-2); font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.field__row {
+  display: flex; align-items: center; gap: var(--space-4);
+}
+.field__input, .field__select {
+  width: 100%; height: 28px; padding: 0 var(--space-4); color: var(--fg); background: var(--bg-inset); border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.field__input:focus, .field__select:focus {
+  border-color: var(--border-strong); outline: var(--focus-ring); outline-offset: 1px;
+}
+.field__input:disabled, .field__select:disabled {
+  color: var(--fg-disabled); cursor: default;
+}
+.field__input[readonly] {
+  color: var(--fg-muted);
+}
+.field__input::placeholder {
+  color: var(--fg-subtle);
+}
+.field__hint {
+  margin-top: var(--space-2); font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.field__error {
+  margin-top: var(--space-2); font-size: var(--fs-meta); color: var(--danger);
+}
+.checkbox, .radio {
+  display: inline-flex; align-items: center; gap: var(--space-3); color: var(--fg); cursor: pointer;
+}
+.checkbox input, .radio input {
+  margin: 0; accent-color: var(--accent);
+}
+.checkbox input:disabled, .radio input:disabled {
+  cursor: default;
+}
+.checkbox:has(input:disabled), .radio:has(input:disabled) {
+  color: var(--fg-disabled); cursor: default;
+}
+.switch {
+  display: inline-flex; align-items: center; gap: var(--space-3); color: var(--fg); cursor: pointer;
+}
+.switch input {
+  position: relative; appearance: none; width: 30px; height: 16px; margin: 0; background: var(--bg-inset); border: 1px solid var(--border);
+  border-radius: var(--radius-pill); cursor: pointer; transition: background var(--dur-fast) var(--ease);
+}
+.switch input::after {
+  content: ""; position: absolute; top: 1px; left: 1px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg-subtle);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.switch input:checked {
+  background: var(--accent); border-color: var(--accent);
+}
+.switch input:checked::after {
+  transform: translateX(14px); background: var(--accent-fg);
+}
+.switch input:disabled {
+  opacity: 0.5; cursor: default;
+}
+/* ==========================================================================
+   8. Search field
+   ========================================================================== */
+.search {
+  display: flex; align-items: center; gap: var(--space-3); width: 240px; height: 26px; padding: 0 var(--space-4); color: var(--fg-subtle);
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.search:focus-within {
+  border-color: var(--border-strong); outline: var(--focus-ring); outline-offset: 1px;
+}
+.search__input {
+  width: 100%; min-width: 0; border: 0; background: none; color: var(--fg); outline: none;
+}
+.search__input::placeholder {
+  color: var(--fg-subtle);
+}
+.search__clear {
+  display: inline-flex; padding: 0; color: var(--fg-subtle);
+}
+.search__clear:hover {
+  color: var(--fg);
+}
+.link {
+  color: var(--accent); text-decoration: none; cursor: pointer;
+}
+.link:hover {
+  text-decoration: underline;
+}
+/* ==========================================================================
+   9. Toasts (top-right stack)
+   ========================================================================== */
+.toast-host {
+  position: fixed; top: var(--space-5); right: var(--space-5); z-index: 60; display: flex; flex-direction: column; gap: var(--space-4);
+  pointer-events: none;
+}
+.toast {
+  display: flex; align-items: flex-start; gap: var(--space-4); width: 340px; padding: var(--space-5); background: var(--toast-bg);
+  border: 1px solid var(--border-strong); border-left: 3px solid var(--toast-kind, var(--accent)); border-radius: var(--radius);
+  box-shadow: var(--shadow); pointer-events: auto;
+}
+.toast--error {
+  --toast-kind: var(--toast-error);
+}
+.toast--info {
+  --toast-kind: var(--toast-info);
+}
+.toast--success {
+  --toast-kind: var(--toast-success);
+}
+.toast__title {
+  font-weight: var(--fw-medium);
+}
+.toast__body {
+  color: var(--fg-subtle); font-size: var(--fs-meta);
+}
+.toast__close {
+  display: inline-flex; margin-left: auto; padding: 0; color: var(--fg-subtle);
+}
+.toast__close:hover {
+  color: var(--fg);
+}
+/* ==========================================================================
+   10. Welcome route
+   ========================================================================== */
+.welcome {
+  flex: 1 1 auto; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: auto; padding: var(--space-6);
+  background: var(--bg);
+}
+.welcome__card {
+  width: 420px; max-width: 100%; padding: var(--space-6); background: var(--bg-elevated); border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.welcome__title {
+  margin: 0 0 var(--space-6); font-size: var(--fs-title); font-weight: var(--fw-semibold);
+}
+.welcome__subtitle {
+  margin: 0 0 var(--space-6); font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.welcome__servers {
+  margin-bottom: var(--space-6); border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden;
+}
+.welcome__server {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-3) var(--space-4); text-align: left;
+  color: var(--fg-muted);
+}
+.welcome__server + .welcome__server {
+  border-top: 1px solid var(--border);
+}
+.welcome__server:hover {
+  background: var(--hover-bg);
+}
+.welcome__server--active {
+  background: var(--selection-bg); color: var(--fg); font-weight: var(--fw-medium);
+}
+.welcome__form {
+  display: block;
+}
+.welcome__actions {
+  display: flex; gap: var(--space-4); margin-top: var(--space-6);
+}
+.welcome__actions .btn {
+  flex: 1 1 auto;
+}
+.welcome__error {
+  margin-bottom: var(--space-5); padding: var(--space-4) var(--space-5); color: var(--danger); background: var(--banner-bg);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: var(--fs-meta);
+}
+.welcome__password-toggle {
+  display: inline-flex; padding: 0 var(--space-2); color: var(--fg-subtle);
+}
+.welcome__password-toggle:hover {
+  color: var(--fg);
+}
+/* ==========================================================================
+   11. Torrents route shell
+   ========================================================================== */
+.torrents {
+  flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg-elevated);
+}
+.torrents__sidebar {
+  flex: 0 0 auto; display: flex; min-height: 0; overflow: hidden;
+}
+.torrents__main {
+  flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
+}
+.torrents__table-wrap {
+  flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden;
+}
+.torrents__footer {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-5); height: var(--footer-height); padding: 0 var(--space-5);
+  background: var(--bg-panel); border-top: 1px solid var(--border); font-size: var(--fs-meta); color: var(--fg-subtle); white-space: nowrap;
+  overflow: hidden;
+}
+.torrents__footer b {
+  color: var(--fg-muted); font-weight: var(--fw-medium);
+}
+.torrents__empty {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-6); color: var(--fg-subtle);
+}
+.torrents__banner {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-5); background: var(--banner-bg);
+  color: var(--banner-text); font-weight: var(--fw-medium); border-bottom: 1px solid var(--border);
+}
+.torrents__banner--lost {
+  background: var(--banner-bg); color: var(--banner-text);
+}
+.torrents__banner--syncing {
+  background: transparent; color: var(--fg-subtle); font-weight: var(--fw-regular); font-size: var(--fs-meta);
+}
+/* ==========================================================================
+   12. Sidebar
+   ========================================================================== */
+.sidebar {
+  width: var(--sidebar-width); display: flex; flex-direction: column; min-height: 0; overflow: hidden; background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+}
+.sidebar__toggle {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: var(--space-3); height: var(--header-height);
+  padding: 0 var(--space-4); border-bottom: 1px solid var(--border); color: var(--fg); font-weight: var(--fw-semibold);
+}
+.sidebar__toggle:hover {
+  background: var(--hover-bg);
+}
+.sidebar__scroll {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-4) 0;
+}
+.sidebar__section + .sidebar__section {
+  margin-top: var(--space-5);
+}
+.sidebar__title {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-5);
+  font-size: var(--fs-meta); font-weight: var(--fw-semibold); color: var(--fg-muted);
+}
+.sidebar__list {
+  display: flex; flex-direction: column;
+}
+.sidebar__item {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-5); color: var(--fg-muted);
+  text-align: left; white-space: nowrap;
+}
+.sidebar__item:hover {
+  background: var(--hover-bg);
+}
+.sidebar__item--active {
+  background: var(--selection-bg); color: var(--fg); font-weight: var(--fw-medium);
+}
+.sidebar__label {
+  overflow: hidden; text-overflow: ellipsis;
+}
+.sidebar__count {
+  margin-left: auto; font-size: var(--fs-meta); color: var(--fg-subtle); font-variant-numeric: tabular-nums;
+}
+.sidebar__dot {
+  width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: currentColor;
+}
+/* Collapsed rail: icons only, labels and counts hidden. */
+.sidebar--collapsed .sidebar__label, .sidebar--collapsed .sidebar__count, .sidebar--collapsed .sidebar__title {
+  display: none;
+}
+.sidebar--collapsed .sidebar__item {
+  justify-content: center; padding: var(--space-2) 0;
+}
+/* ==========================================================================
+   13. Action bar, toolbar groups, menus
+   ========================================================================== */
+.torrents__actionbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4); height: var(--header-height); padding: 0 var(--space-5);
+  background: var(--bg-elevated); border-bottom: 1px solid var(--border);
+}
+.torrents__actionbar-spacer {
+  flex: 1 1 auto;
+}
+.toolbar-group {
+  position: relative; display: flex; align-items: center; gap: var(--space-4);
+}
+.toolbar-sep {
+  width: 1px; height: 14px; background: var(--border);
+}
+.menu-button {
+  display: inline-flex; align-items: center; gap: var(--space-2); height: 26px; padding: 0 var(--space-4); color: var(--fg-muted);
+  border-radius: var(--radius-sm); white-space: nowrap;
+}
+.menu-button:hover {
+  background: var(--hover-bg); color: var(--fg);
+}
+.menu-button[aria-expanded="true"] {
+  background: var(--active-bg); color: var(--fg);
+}
+.menu-button:disabled {
+  color: var(--fg-disabled); background: none; cursor: default;
+}
+.menu {
+  position: absolute; top: calc(100% + var(--space-1)); left: 0; z-index: 30; min-width: 220px; padding: var(--space-2);
+  background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.menu__item {
+  display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); text-align: left; color: var(--fg);
+  border-radius: var(--radius-sm);
+}
+.menu__item:hover {
+  background: var(--hover-bg);
+}
+.menu__item--disabled, .menu__item:disabled {
+  color: var(--fg-disabled); cursor: default;
+}
+.menu__item--disabled:hover, .menu__item:disabled:hover {
+  background: none;
+}
+.menu__item--danger {
+  color: var(--danger);
+}
+.menu__separator {
+  height: 1px; margin: var(--space-2) 0; background: var(--border); border: 0;
+}
+.menu__label {
+  padding: var(--space-2) var(--space-4); font-size: var(--fs-meta); font-weight: var(--fw-semibold); color: var(--fg-subtle);
+}
+/* The right-click menu is placed at the pointer, not under a button. */
+.menu--context {
+  position: fixed; top: auto; left: auto;
+}
+.menu-scrim {
+  position: fixed; inset: 0; z-index: 29;
+}
+/* ==========================================================================
+   14. Virtual table
+   Rows are absolutely positioned inside .ttable__spacer; nothing here
+   transitions, so a 2,000-row window stays cheap.
+   ========================================================================== */
+.ttable {
+  flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg-elevated);
+}
+.ttable__head {
+  display: flex; flex: 0 0 auto; align-items: stretch; height: var(--header-height); background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+.ttable--fixed-head .ttable__head {
+  position: sticky; top: 0; z-index: 3;
+}
+.ttable__head-cell {
+  position: relative; display: flex; align-items: center; flex: 0 0 auto; min-width: var(--col-min-width); padding: 0 var(--space-4);
+  overflow: hidden; font-size: var(--fs-meta); font-weight: var(--fw-semibold); color: var(--fg-muted); white-space: nowrap; cursor: pointer;
+}
+.ttable__head-cell:hover {
+  color: var(--fg);
+}
+.ttable__head-cell--sorted {
+  color: var(--fg);
+}
+.ttable__sort-arrow {
+  color: var(--accent);
+}
+.ttable__resize {
+  position: absolute; top: 0; right: -2px; bottom: 0; width: var(--resize-handle-width); cursor: col-resize; z-index: 1;
+}
+.ttable__body {
+  position: relative; flex: 1 1 auto; min-height: 0; overflow: auto;
+}
+.ttable__spacer {
+  position: relative; width: 100%; min-width: 100%;
+}
+.ttable__row {
+  position: absolute; left: 0; right: 0; display: flex; align-items: center; height: var(--row-height); border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated); color: var(--fg); cursor: default; contain: layout style paint; --row-status: var(--status-stopped);
+}
+.ttable__row:nth-child(even) {
+  background: var(--row-alt);
+}
+.ttable__row:hover {
+  background: var(--hover-bg);
+}
+.ttable__row--selected {
+  background: var(--selection-bg);
+}
+.ttable__row--active {
+  outline: var(--focus-ring); outline-offset: -2px; z-index: 2;
+}
+/* Per-row status colour, consumed by .ttable__progress-bar::before and status text. */
+.ttable__row[data-status="downloading"], .ttable__row[data-status="verifying"] {
+  --row-status: var(--status-downloading);
+}
+.ttable__row[data-status="seeding"] {
+  --row-status: var(--status-seeding);
+}
+.ttable__row[data-status="queued"] {
+  --row-status: var(--status-queued);
+}
+.ttable__row[data-status="error"] {
+  --row-status: var(--status-error);
+}
+.ttable__row[data-status="complete"] {
+  --row-status: var(--status-complete);
+}
+.ttable__row[data-status="stopped"] {
+  --row-status: var(--status-stopped);
+}
+.ttable__cell {
+  display: flex; align-items: center; flex: 0 0 auto; min-width: var(--col-min-width); padding: 0 var(--space-4); overflow: hidden;
+  white-space: nowrap;
+}
+.ttable__cell--num {
+  justify-content: flex-end; font-variant-numeric: tabular-nums;
+}
+.ttable__cell--truncate {
+  display: block; text-overflow: ellipsis; white-space: nowrap; line-height: var(--row-height);
+}
+.ttable__progress {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%; min-width: 0;
+}
+.ttable__progress-bar {
+  position: relative; flex: 1 1 auto; min-width: 36px; height: 6px; border-radius: var(--radius-pill); background: var(--progress-track);
+  overflow: hidden;
+}
+/* The fill: --pct is set inline by Rust; colour comes from the row status. */
+.ttable__progress-bar::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: var(--pct, 0%); background: var(--row-status);
+}
+/* Fallback for an explicit child fill element. */
+.ttable__progress-bar > * {
+  position: absolute; top: 0; bottom: 0; left: 0; width: var(--pct, 100%); background: var(--row-status);
+}
+.ttable__progress-text {
+  flex: 0 0 auto; min-width: 42px; text-align: right; font-size: var(--fs-meta); color: var(--fg-muted); font-variant-numeric: tabular-nums;
+}
+.ttable__label-chip {
+  display: inline-flex; align-items: center; height: 18px; padding: 0 var(--space-4); border-radius: var(--radius-pill); font-size: var(--fs-meta);
+  font-weight: var(--fw-medium); white-space: nowrap;
+  background: color-mix(in srgb, hsl(var(--chip-hue, var(--chip-hue-default)) var(--chip-sat) var(--chip-bg-lightness)) var(--chip-bg-tint), transparent);
+  color: hsl(var(--chip-hue, var(--chip-hue-default)) var(--chip-sat) var(--chip-fg-lightness));
+}
+/* Compact listings only tighten padding; --row-height stays constant so the
+   windowing maths never changes. */
+.ttable--compact .ttable__cell, .ttable--compact .ttable__head-cell {
+  padding: 0 var(--space-2);
+}
+/* ==========================================================================
+   15. Details panel
+   ========================================================================== */
+.details {
+  flex: 0 0 auto; display: flex; flex-direction: column; height: var(--details-height, var(--details-min-height));
+  min-height: var(--details-min-height); max-height: var(--details-max-height);
+  overflow: hidden; background: var(--bg-panel); border-top: 1px solid var(--border);
+}
+.details--resizing {
+  user-select: none; cursor: row-resize;
+}
+.details__grip {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: center; height: var(--space-3); color: var(--fg-subtle); cursor: row-resize;
+}
+.details__grip:hover {
+  color: var(--fg-muted);
+}
+.details__grip::before {
+  content: ""; width: 34px; height: 2px; border-radius: var(--radius-pill); background: currentColor;
+}
+.details__loading {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-6); color: var(--fg-subtle);
+}
+/* The spinner ring; `.spin` (section 4) supplies the rotation. */
+.spinner {
+  width: var(--icon-size); height: var(--icon-size); border: 2px solid var(--border-strong); border-top-color: var(--accent);
+  border-radius: var(--radius-pill);
+}
+.details__tabs {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-5); padding: 0 var(--space-5); border-bottom: 1px solid var(--border);
+}
+.details__tab {
+  display: inline-flex; align-items: center; gap: var(--space-3); height: 28px; color: var(--fg-muted); border-bottom: 2px solid transparent;
+}
+.details__tab:hover {
+  color: var(--fg);
+}
+.details__tab--active {
+  color: var(--fg); font-weight: var(--fw-medium); border-bottom-color: var(--accent);
+}
+.details__actions {
+  display: flex; align-items: center; gap: var(--space-3); margin-left: auto;
+}
+.details__body {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-5);
+}
+.details__section + .details__section {
+  margin-top: var(--space-6);
+}
+.details__section-title {
+  margin-bottom: var(--space-4); font-size: var(--fs-meta); font-weight: var(--fw-semibold); color: var(--fg-muted);
+}
+.details__grid {
+  display: grid; grid-template-columns: 132px 1fr 132px 1fr; gap: var(--space-3) var(--space-5);
+}
+.details__row {
+  display: contents;
+}
+.details__label {
+  color: var(--fg-subtle); font-size: var(--fs-meta);
+}
+.details__value {
+  min-width: 0; overflow-wrap: anywhere;
+}
+.details__empty {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-3); padding: var(--space-6); color: var(--fg-subtle);
+}
+.details__error {
+  display: flex; align-items: center; gap: var(--space-3); padding: var(--space-5); color: var(--danger); font-size: var(--fs-meta);
+}
+/* ==========================================================================
+   16. File tree, peers, trackers
+   ========================================================================== */
+.filetree {
+  display: flex; flex-direction: column; min-width: 0;
+}
+.filetree__row {
+  display: flex; align-items: center; gap: var(--space-3); min-height: 24px; padding: 0 var(--space-2); white-space: nowrap;
+}
+.filetree__row:hover {
+  background: var(--hover-bg);
+}
+.filetree__toggle {
+  display: inline-flex; padding: 0; color: var(--fg-subtle);
+}
+.filetree__toggle:hover {
+  color: var(--fg);
+}
+.filetree__name {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.filetree__size {
+  flex: 0 0 auto; min-width: 72px; text-align: right; font-size: var(--fs-meta); color: var(--fg-muted); font-variant-numeric: tabular-nums;
+}
+.filetree__progress {
+  flex: 0 0 120px; min-width: 0;
+}
+.filetree__select {
+  flex: 0 0 auto;
+}
+.filetree__priority {
+  flex: 0 0 auto; color: var(--fg-subtle);
+}
+.peers, .trackers {
+  display: flex; flex-direction: column; min-width: 0;
+}
+.trackers__row {
+  display: flex; align-items: center; gap: var(--space-4); min-height: 26px; padding: 0 var(--space-2); border-bottom: 1px solid var(--border);
+}
+.trackers__row:hover {
+  background: var(--hover-bg);
+}
+.trackers__status {
+  display: inline-flex; align-items: center; gap: var(--space-2); color: var(--fg-muted);
+}
+.trackers__status--working {
+  color: var(--success);
+}
+.trackers__status--error {
+  color: var(--danger);
+}
+/* ==========================================================================
+   17. Modals and the add dialog
+   ========================================================================== */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--space-6);
+  background: var(--scrim);
+}
+.modal {
+  display: flex; flex-direction: column; width: 380px; max-width: 100%; max-height: 100%; background: var(--bg-elevated);
+  border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden;
+}
+.modal--wide {
+  width: 620px;
+}
+.modal__title {
+  flex: 0 0 auto; padding: var(--space-5) var(--space-6); font-weight: var(--fw-semibold); border-bottom: 1px solid var(--border);
+}
+.modal__body {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-6);
+}
+.modal__footer {
+  flex: 0 0 auto; display: flex; justify-content: flex-end; gap: var(--space-4); padding: var(--space-5) var(--space-6);
+  border-top: 1px solid var(--border);
+}
+.modal__error {
+  margin-bottom: var(--space-5); padding: var(--space-4) var(--space-5); color: var(--danger); background: var(--banner-bg);
+  border-radius: var(--radius-sm); font-size: var(--fs-meta);
+}
+.modal__list {
+  margin: 0; padding: 0; list-style: none; max-height: 240px; overflow: auto;
+}
+.modal__checkline {
+  display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) 0; cursor: pointer;
+}
+.modal__checkline input {
+  margin: 0; accent-color: var(--accent);
+}
+.add-dialog {
+  display: flex; flex-direction: column; gap: var(--space-5);
+}
+.add-dialog__source {
+  display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4) var(--space-5); background: var(--bg-inset);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: var(--fs-meta); color: var(--fg-muted);
+}
+.add-dialog__files {
+  max-height: 220px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.add-dialog__drop {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-3); min-height: 72px; padding: var(--space-6);
+  color: var(--fg-subtle); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm);
+}
+.add-dialog__drop--over {
+  border-color: var(--accent); color: var(--accent); background: var(--hover-bg);
+}
+.add-dialog__file-row {
+  display: flex; align-items: center; gap: var(--space-3); min-height: 24px; padding: 0 var(--space-3); white-space: nowrap;
+}
+.add-dialog__advanced {
+  display: flex; flex-wrap: wrap; gap: var(--space-5);
+}
+/* ==========================================================================
+   18. Settings layer (full-window, over either route)
+   ========================================================================== */
+.settings {
+  position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; min-height: 0; background: var(--bg); color: var(--fg);
+}
+.settings__header {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-5); height: var(--header-height); padding: 0 var(--space-5);
+  background: var(--bg-elevated); border-bottom: 1px solid var(--border);
+}
+.settings__title {
+  font-weight: var(--fw-semibold); font-size: var(--fs-title);
+}
+.settings__close {
+  display: inline-flex; margin-left: auto; padding: 0 var(--space-3); color: var(--fg-muted);
+}
+.settings__close:hover {
+  color: var(--fg);
+}
+.settings__main {
+  flex: 1 1 auto; display: flex; min-height: 0;
+}
+.settings__tabs {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: var(--space-1); width: 200px; overflow: auto;
+  padding: var(--space-4) var(--space-3); background: var(--bg-panel); border-right: 1px solid var(--border);
+}
+.settings__tab {
+  display: flex; align-items: center; min-height: 30px; padding: 0 var(--space-4); color: var(--fg-muted);
+  border-radius: var(--radius-sm); text-align: left; white-space: nowrap;
+}
+.settings__tab:hover {
+  color: var(--fg); background: var(--hover-bg);
+}
+.settings__tab--active {
+  color: var(--fg); font-weight: var(--fw-medium); background: var(--selection-bg);
+}
+.settings__body {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-6);
+}
+.settings__footer {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-4);
+  padding: var(--space-4) var(--space-5); background: var(--bg-elevated); border-top: 1px solid var(--border);
+}
+.settings__note {
+  margin-right: auto; font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.settings__panel {
+  display: flex; flex-direction: column; gap: var(--space-6); max-width: 760px;
+}
+.settings__group {
+  background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+}
+.settings__group-title {
+  padding: var(--space-4) var(--space-5); font-size: var(--fs-meta); font-weight: var(--fw-semibold); color: var(--fg-muted);
+  background: var(--bg-panel); border-bottom: 1px solid var(--border);
+}
+.settings__row {
+  display: flex; align-items: center; gap: var(--space-5); padding: var(--space-4) var(--space-5);
+}
+.settings__row + .settings__row {
+  border-top: 1px solid var(--border);
+}
+.settings__row-label {
+  flex: 1 1 auto; min-width: 0;
+}
+.settings__row-control {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4);
+}
+.settings__row-hint {
+  flex: 1 1 100%; margin-top: var(--space-2); font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.settings__servers {
+  display: flex; flex-direction: column;
+}
+.settings__server-row {
+  display: grid; grid-template-columns: 64px 1fr 88px 96px 72px 1fr auto; align-items: center; gap: var(--space-4);
+  padding: var(--space-3) var(--space-5); border-top: 1px solid var(--border);
+}
+.settings__server-row--active {
+  background: var(--selection-bg);
+}
+.settings__columns {
+  display: flex; flex-direction: column;
+}
+.settings__column-row {
+  display: grid; grid-template-columns: 24px 24px 1fr; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-5);
+  border-top: 1px solid var(--border);
+}
+.settings__swatch {
+  width: 16px; height: 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: hsl(var(--chip-hue, var(--chip-hue-default)) var(--chip-sat) var(--chip-bg-lightness));
+}
+.settings__empty {
+  padding: var(--space-6); color: var(--fg-subtle);
+}
+.settings__about {
+  display: grid; grid-template-columns: 200px 1fr; gap: var(--space-3) var(--space-5);
+}
+.settings__about dt {
+  color: var(--fg-subtle); font-size: var(--fs-meta);
+}
+.settings__about dd {
+  margin: 0;
+}
+/* ==========================================================================
+   19. Scrollbars (thin, themed; never on body)
+   ========================================================================== */
+.ttable__body, .sidebar__scroll, .details__body, .settings__body, .modal__body {
+  scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+}
+.ttable__body::-webkit-scrollbar,
+.sidebar__scroll::-webkit-scrollbar,
+.details__body::-webkit-scrollbar,
+.settings__body::-webkit-scrollbar,
+.modal__body::-webkit-scrollbar {
+  width: 10px; height: 10px;
+}
+.ttable__body::-webkit-scrollbar-thumb,
+.sidebar__scroll::-webkit-scrollbar-thumb,
+.details__body::-webkit-scrollbar-thumb,
+.settings__body::-webkit-scrollbar-thumb,
+.modal__body::-webkit-scrollbar-thumb {
+  background: var(--border-strong); border: 2px solid transparent; background-clip: content-box; border-radius: var(--radius-pill);
+}
+.ttable__body::-webkit-scrollbar-track,
+.sidebar__scroll::-webkit-scrollbar-track,
+.details__body::-webkit-scrollbar-track,
+.settings__body::-webkit-scrollbar-track,
+.modal__body::-webkit-scrollbar-track {
+  background: transparent;
+}
+/* ==========================================================================
+   20. [data-theme="system"] — follow the OS preference.
+   This block is last on purpose: it re-declares the dark token set for the
+   "system" attribute so a single stylesheet serves both themes.
+   ========================================================================== */
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] {
+    --bg: #16181c; --bg-elevated: #212429; --bg-inset: #191c20; --bg-panel: #1c1f24; --hover-bg: #2a2f36; --active-bg: #333941;
+    --selection-bg: #24384f; --selection-bg-idle: #2a2f36; --row-alt: #1d2025; --fg: #e6e9ed; --fg-muted: #b3bac2; --fg-subtle: #8b939c;
+    --fg-disabled: #5c646d; --border: #2f343b; --border-strong: #3d444d; --accent: #4d8df0; --accent-fg: #0d1117; --success: #56d364;
+    --warning: #e3b341; --danger: #f0836f; --status-downloading: #58a6ff; --status-seeding: #f0a04b; --status-queued: #e3b341;
+    --status-error: #f0836f; --status-complete: #56d364; --status-stopped: #9aa4af; --action-start: #2ea043; --action-stop: #cf4033;
+    --action-text: #ffffff; --banner-bg: #3a2320; --banner-text: #f0b0a4; --toast-bg: #24282e; --chip-fg-lightness: 72%;
+    --shadow: 0 8px 24px rgb(0 0 0 / 0.55); --scrim: rgb(0 0 0 / 0.6); color-scheme: dark;
+  }
+}
+
+/* The Info tab's copy affordance and the two wrapping value kinds. */
+.details__value {
+  display: flex; align-items: center; gap: var(--space-2); min-width: 0;
+}
+.details__value--multiline {
+  grid-column: 2 / -1; align-items: flex-start;
+}
+.details__text {
+  min-width: 0; overflow-wrap: anywhere;
+}
+.details__value--path .details__text {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.details__value--multiline .details__text {
+  white-space: pre-wrap;
+}
+.details__copy {
+  flex: 0 0 auto; padding: 0 var(--space-2); color: var(--fg-subtle); font-size: var(--fs-meta);
+  border: 1px solid var(--border); border-radius: var(--radius-sm); opacity: 0;
+}
+.details__value:hover .details__copy, .details__copy:focus-visible {
+  opacity: 1;
+}
+.details__copy:hover {
+  color: var(--fg); border-color: var(--border-strong);
+}
+
+/* The details tables: a CSS-grid header plus rows; Rust sets --dtable-cols. */
+.dtable {
+  display: flex; flex-direction: column; min-width: 0;
+}
+.dtable__head, .dtable__row {
+  display: grid; grid-template-columns: var(--dtable-cols); align-items: center; gap: var(--space-3);
+  min-height: 24px; padding: 0 var(--space-2);
+}
+.dtable__head {
+  position: sticky; top: calc(-1 * var(--space-5)); z-index: 1; color: var(--fg-subtle); font-size: var(--fs-meta);
+  background: var(--bg-panel); border-bottom: 1px solid var(--border);
+}
+.dtable__head-cell {
+  display: inline-flex; align-items: center; gap: var(--space-2); padding: 0; color: inherit; font-size: inherit;
+}
+.dtable__head-cell:hover {
+  color: var(--fg);
+}
+.dtable__head-cell--sorted {
+  color: var(--fg); font-weight: var(--fw-medium);
+}
+.dtable__sort {
+  color: var(--fg-subtle);
+}
+.dtable__row {
+  border-bottom: 1px solid var(--border);
+}
+.dtable__row:hover {
+  background: var(--hover-bg);
+}
+.dtable__row--mixed .filetree__select {
+  opacity: 0.55;
+}
+.dtable__cell {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dtable__cell--num {
+  text-align: right; font-variant-numeric: tabular-nums;
+}
+.dtable__cell--end {
+  display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2);
+}
+.dtable__name {
+  display: flex; align-items: center; gap: var(--space-2);
+}
+.dtable__empty {
+  padding: var(--space-6); color: var(--fg-subtle); text-align: center;
+}
+/* A progress bar for the details tables; the table itself colours its own. */
+.progress-line {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%; min-width: 0;
+}
+.progress-bar {
+  position: relative; flex: 1 1 auto; min-width: 36px; height: 6px; border-radius: var(--radius-pill);
+  background: var(--progress-track); overflow: hidden;
+}
+.progress-bar::before {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: var(--pct, 0%); background: var(--accent);
+}
+.progress-text {
+  flex: 0 0 auto; min-width: 42px; text-align: right; font-size: var(--fs-meta); color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+/* The Trackers tab's add row. */
+.trackers__toolbar {
+  display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-5);
+}
+.trackers__add {
+  flex: 0 1 420px; min-width: 160px;
+}

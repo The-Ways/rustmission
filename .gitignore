@@ -5,7 +5,12 @@ bundle
 *.log
 settings.json
 settings.json.bak
-
-# Python bytecode from the Spec Kit scripts
 __pycache__/
 *.pyc
+*.rs.bk
+*.rlib
+*.prof*
+.idea/
+.vscode/
+.env
+.env.*
