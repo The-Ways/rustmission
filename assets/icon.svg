@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="rustmission">
+  <rect width="128" height="128" rx="28" fill="#2f6fd0"/>
+  <g fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M40 34v26a24 24 0 0 0 48 0V34"/>
+    <path d="M40 52h14M74 52h14"/>
+    <path d="M64 88v22"/>
+    <path d="M52 100l12 12 12-12"/>
+  </g>
+</svg>

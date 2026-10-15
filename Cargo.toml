@@ -1,0 +1,62 @@
+[package]
+name = "rustmission"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.76"
+description = "A lightweight desktop client for a Transmission daemon"
+license = "MIT"
+publish = false
+default-run = "rustmission"
+
+[lib]
+name = "rustmission"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustmission"
+path = "src/main.rs"
+
+[dependencies]
+dioxus = { version = "0.7.10", features = ["desktop", "router"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "http2", "charset"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+keyring = "4.2.0"
+directories = "6.0.0"
+thiserror = "2.0.21"
+uuid = { version = "1.28.0", features = ["v4"] }
+base64 = "0.23.1"
+url = "2.5.8"
+percent-encoding = "2.3.2"
+semver = "1.0.28"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+open = "5.4.4"
+rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
+arboard = "3.6.1"
+single-instance = "0.3.3"
+auto-launch = "0.6.0"
+notify-rust = "4.18.2"
+bendy = "0.6.1"
+fuzzy-matcher = "0.3.7"
+sha1 = "0.10"
+sha2 = "0.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2.2.0"
+rustls-pki-types = "1"
+time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }
+
+[dev-dependencies]
+wiremock = "0.6.5"
+tempfile = "3.27.0"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
