@@ -1,20 +1,29 @@
-//! The root component: state provider, event pump, theme, notices (T017).
+//! The root component: state provider, event pump, theme, window title,
+//! notices (T017, T082).
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use dioxus::prelude::*;
 
-use crate::persist::settings::{DisplaySize, SettingsStore, Theme};
+use crate::persist::settings::{ServerProfile, SettingsStore};
 use crate::platform;
+use crate::platform::magnet::{Inbox, Incoming};
 use crate::route::Route;
-use crate::state::{begin_add, AppState};
+use crate::state::{
+    begin_add, resolve_startup, size_attribute, theme_attribute, AppState, Modal, StartupDecision,
+};
 use crate::transmission::session::{CommandSender, EventStream};
 use crate::transmission::types::{
-    ActionResult, AddOutcome, ConnectionState, ErrorKind, Event, Notice, NoticeKind, TorrentId,
+    ActionResult, AddOutcome, Command, ConnectionState, ErrorKind, Event, Notice, NoticeKind,
+    TorrentId, UPDATE_NOTICE_TITLE,
 };
 use crate::ui::menu::MenuBar;
 use crate::ui::modals::ModalHost;
 use crate::ui::settings::SettingsLayer;
+
+/// The application name, as the window title and menus spell it (FR-114).
+pub const APP_NAME: &str = "rustmission";
 
 /// The single stylesheet, compiled into the binary (T003).
 ///
@@ -22,10 +31,6 @@ use crate::ui::settings::SettingsLayer;
 /// manifest, which is absent when the application is built with plain
 /// \`cargo build\`; embedding the file keeps the stylesheet identical in both.
 const APP_CSS: &str = include_str!("../assets/app.css");
-
-/// The magnet link or .torrent path the application was launched with (FR-126).
-#[derive(Clone, PartialEq, Debug)]
-pub struct StartupArgument(pub Option<String>);
 
 /// The worker's event stream, taken exactly once by the root component.
 #[derive(Clone)]
@@ -38,19 +43,77 @@ impl EventStreamContext {
     }
 }
 
+/// The one-time startup notice the root component raises, if any (FR-102).
+///
+/// A corrupt document is already preserved as `settings.json.bak` and replaced
+/// by defaults before the interface exists, so the fact of the reset is
+/// carried to the root component here; `None` means the document loaded
+/// cleanly and nothing is raised.
+#[derive(Clone)]
+pub struct StartupNotice(pub Option<Notice>);
+
+/// The notice for a corrupt document that was moved to `settings.json.bak`
+/// and replaced by defaults (FR-102).
+///
+/// The id is a placeholder: `AppState::notify` assigns its own when the toast
+/// is pushed.
+pub fn reset_notice() -> Notice {
+    Notice {
+        id: 0,
+        kind: NoticeKind::Warning,
+        title: "Settings were reset".to_string(),
+        body: "The settings document could not be read, so it was kept as settings.json.bak and defaults are in effect"
+            .to_string(),
+    }
+}
+
 /// The root component.
 #[component]
 pub fn App() -> Element {
     let store = use_context::<SettingsStore>();
-    let mut state = use_context_provider(|| AppState::new(store.latest()));
+    let state = use_context_provider(|| AppState::new(store.latest()));
     let stream = use_context::<EventStreamContext>();
     let commands = use_context::<CommandSender>();
-    let startup = use_context::<StartupArgument>();
+    let inbox = use_context::<Inbox>();
+    let startup_notice = use_context::<StartupNotice>();
     let slot = use_hook(move || stream.0.clone());
+
+    // The startup preference picks what the window opens against (FR-012): a
+    // default or latest server is connected to as soon as the interface
+    // exists, and a preference that resolves to nothing leaves the welcome
+    // form up. A background start (FR-124) connects the same way - its window
+    // is hidden, not inert - so a handoff that arrived with the launch finds a
+    // session to be added to.
+    let startup_commands = commands.clone();
     use_hook(move || {
-        if let Some(argument) = startup.0.clone() {
-            state.pending_magnet.set(Some(argument));
+        if let StartupDecision::Connect(profile) = resolve_startup(&state.settings.peek()) {
+            startup_commands.send(Command::Connect {
+                server: *profile,
+                password: None,
+            });
         }
+    });
+
+    // A corrupt document was already moved to settings.json.bak and replaced
+    // by defaults before the interface existed (FR-102), so the interface
+    // raises that one-time notice here, on its first render.
+    use_hook(move || {
+        let mut state = state;
+        if let Some(notice) = &startup_notice.0 {
+            state.notify(notice.kind, notice.title.clone(), notice.body.clone());
+        }
+    });
+
+    // The tray: built once on targets that offer one, and it is what offers
+    // Show and Quit while the window is hidden (FR-121 - FR-123).
+    platform::tray::use_tray();
+
+    // Closing hides the window while close-to-tray is on and quits when it is
+    // off. `src/main.rs` starts the application with the same behaviour; this
+    // keeps the open window coherent when the setting is changed (FR-122).
+    use_effect(move || {
+        let close_to_tray = state.settings.read().close_to_tray;
+        platform::tray::set_close_to_tray(close_to_tray);
     });
 
     let event_commands = commands.clone();
@@ -65,6 +128,53 @@ pub fn App() -> Element {
                 apply_event(state, event);
                 send_pending_magnet(state, &commands);
             }
+        }
+    });
+
+    // Every handoff that arrived outside the interface - the launch argument,
+    // a URL the operating system opened, a second launch's forwarding - waits
+    // here for a connection (FR-125 - FR-127). One magnet is parked at a time,
+    // so a second one queues behind it instead of replacing it, and
+    // `send_pending_magnet` adds each one as soon as a server is connected.
+    let mut raise = use_signal(|| false);
+    let inbox_commands = commands.clone();
+    use_future(move || {
+        let inbox = inbox.clone();
+        let commands = inbox_commands.clone();
+        let mut raise = raise;
+        async move {
+            let mut state = state;
+            let mut queue: VecDeque<String> = VecDeque::new();
+            loop {
+                for incoming in inbox.drain() {
+                    match incoming {
+                        Incoming::Add(argument) => {
+                            tracing::debug!("holding a handed-over source until a server is up");
+                            queue.push_back(argument);
+                        }
+                        // The window call itself belongs on the event loop
+                        // thread, so it is asked for through an effect.
+                        Incoming::Show => raise.set(true),
+                    }
+                }
+                if state.pending_magnet.peek().is_none() {
+                    if let Some(argument) = queue.pop_front() {
+                        state.pending_magnet.set(Some(argument));
+                    }
+                }
+                send_pending_magnet(state, &commands);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        }
+    });
+
+    // A second launch with nothing to add raises the window (FR-127); the
+    // request comes off the inbox thread, so the window call happens here, in
+    // an effect that runs on the event loop thread.
+    use_effect(move || {
+        if raise() {
+            raise.set(false);
+            platform::tray::show_window();
         }
     });
 
@@ -106,58 +216,70 @@ pub fn App() -> Element {
         }
     });
 
-    let (theme, size, sidebar) = {
+    // The shell's state attributes and the window title (FR-114 - FR-117).
+    let (theme, size, sidebar, title) = {
         let settings = state.settings.read();
+        let connection = state.connection.read();
+        let profile = state
+            .active_server
+            .read()
+            .clone()
+            .and_then(|id| settings.server(&id).cloned());
         (
-            theme_name(settings.ui.theme),
-            size_name(settings.ui.display_size, settings.ui.display_compact),
+            theme_attribute(settings.ui.theme),
+            size_attribute(settings.ui.display_size, settings.ui.display_compact),
             if settings.ui.sidebar_collapsed {
                 "collapsed"
             } else {
                 "expanded"
             },
+            window_title(&connection, profile.as_ref()),
         )
     };
 
     rsx! {
-        document::Title { "rustmission" }
+        // On desktop `document::Title` sets the native window title (FR-114).
+        document::Title { "{title}" }
         style { dangerous_inner_html: APP_CSS }
         div {
-            // `.app-root` is the shell the stylesheet lays out; `data-compact`
-            // and the other data attributes drive the metric switches.
+            // `.app-root` is the shell the stylesheet lays out; the data
+            // attributes drive the theme and the metric switches, and the
+            // overlays live inside it so they inherit both.
             class: if state.modal.read().is_some() { "app-root app-root--modal-open" } else { "app-root" },
             "data-theme": theme,
             "data-size": size,
             "data-sidebar": sidebar,
             Router::<Route> {}
-        }
-        MenuBar {}
-        ModalHost {}
-        NoticesHost {}
-        if *state.settings_open.read() {
-            SettingsLayer {}
+            MenuBar {}
+            ModalHost {}
+            NoticesHost {}
+            if *state.settings_open.read() {
+                SettingsLayer {}
+            }
         }
     }
 }
 
-/// The \`data-theme\` value for the root element (FR-115).
-fn theme_name(theme: Theme) -> &'static str {
-    match theme {
-        Theme::System => "system",
-        Theme::Light => "light",
-        Theme::Dark => "dark",
+/// The window title: the application name alone while nothing is connected,
+/// and the application name plus the active profile's name - or its host when
+/// the name is empty - while connected (FR-114).
+pub fn window_title(connection: &ConnectionState, profile: Option<&ServerProfile>) -> String {
+    if !connection.is_connected() {
+        return APP_NAME.to_string();
+    }
+    match profile.map(profile_label) {
+        Some(label) if !label.is_empty() => format!("{APP_NAME} — {label}"),
+        _ => APP_NAME.to_string(),
     }
 }
 
-/// The \`data-size\` value for the root element (FR-116).
-fn size_name(size: DisplaySize, compact: bool) -> &'static str {
-    if compact {
-        return "small";
-    }
-    match size {
-        DisplaySize::Small => "small",
-        DisplaySize::Normal => "normal",
-        DisplaySize::Large => "large",
+/// The profile's custom name, or its host when the name is empty (FR-114).
+fn profile_label(profile: &ServerProfile) -> &str {
+    let name = profile.name.trim();
+    if name.is_empty() {
+        profile.host.trim()
+    } else {
+        name
     }
 }
 
@@ -263,11 +385,22 @@ pub fn apply_event(mut state: AppState, event: Event) {
             }
         },
         Event::FreeSpace(bytes) => state.free_space.set(Some(bytes)),
+        Event::CertificateRejected {
+            server_id,
+            description,
+        } => {
+            // The connection is not up and is not treated as one; the user
+            // alone decides whether to trust the certificate (FR-017).
+            state.open_modal(Modal::CertificateTrust {
+                server_id,
+                description,
+            });
+        }
         Event::UpdateAvailable { version, url } => {
             state.notify(
                 NoticeKind::Success,
-                "Update available",
-                format!("rustmission {version} is available: {url}"),
+                UPDATE_NOTICE_TITLE,
+                format!("{APP_NAME} {version} is available: {url}"),
             );
         }
         Event::Notice(notice) => {
@@ -299,7 +432,7 @@ fn NoticesHost() -> Element {
     let state = use_context::<AppState>();
     let notices: Vec<Notice> = state.notices.read().clone();
     rsx! {
-        div { class: "toasts",
+        div { class: "toast-host",
             for notice in notices {
                 Toast { key: "{notice.id}", notice: notice.clone() }
             }
@@ -308,10 +441,13 @@ fn NoticesHost() -> Element {
 }
 
 /// One toast: dismisses on click or automatically after six seconds (FR-058).
+///
+/// An update notice also offers its release page in the browser (FR-129).
 #[component]
 fn Toast(notice: Notice) -> Element {
     let mut state = use_context::<AppState>();
     let id = notice.id;
+    let action_url = notice.action_url().map(str::to_string);
     use_future(move || async move {
         tokio::time::sleep(std::time::Duration::from_secs(6)).await;
         state.dismiss(id);
@@ -321,8 +457,24 @@ fn Toast(notice: Notice) -> Element {
             class: "toast toast--{notice.kind.css()}",
             role: "status",
             onclick: move |_| state.dismiss(id),
-            div { class: "toast__title", "{notice.title}" }
-            div { class: "toast__body", "{notice.body}" }
+            div { class: "toast__content",
+                div { class: "toast__title", "{notice.title}" }
+                div { class: "toast__body", "{notice.body}" }
+            }
+            if let Some(url) = action_url {
+                button {
+                    class: "toast__action",
+                    onclick: move |evt: dioxus::prelude::Event<MouseData>| {
+                        // Opening the page must not be the click that dismisses
+                        // the notice.
+                        evt.stop_propagation();
+                        if let Err(message) = platform::open_url(&url) {
+                            tracing::warn!("{message}");
+                        }
+                    },
+                    "Open release page"
+                }
+            }
         }
     }
 }
@@ -335,4 +487,97 @@ pub fn add_failure_message(kind: ErrorKind) -> String {
 /// The id of a torrent whose details were requested, for callers that need it.
 pub fn details_target(state: AppState) -> Option<TorrentId> {
     state.details.read().open.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(name: &str, host: &str) -> ServerProfile {
+        ServerProfile {
+            name: name.to_string(),
+            host: host.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn connected() -> ConnectionState {
+        ConnectionState::Connected {
+            server_id: "s1".to_string(),
+            version: "4.0.6".to_string(),
+            free_disk_space: None,
+        }
+    }
+
+    #[test]
+    fn title_names_the_profile_only_while_connected() {
+        assert_eq!(
+            window_title(&connected(), Some(&profile("Seedbox", "10.0.0.5"))),
+            "rustmission — Seedbox"
+        );
+        // An empty custom name falls back to the host.
+        assert_eq!(
+            window_title(&connected(), Some(&profile("  ", "10.0.0.5"))),
+            "rustmission — 10.0.0.5"
+        );
+        assert_eq!(window_title(&connected(), None), "rustmission");
+        assert_eq!(
+            window_title(
+                &ConnectionState::Connecting {
+                    server_id: "s1".to_string(),
+                },
+                Some(&profile("Seedbox", "10.0.0.5")),
+            ),
+            "rustmission"
+        );
+        assert_eq!(
+            window_title(
+                &ConnectionState::Lost {
+                    server_id: "s1".to_string(),
+                    since: 0,
+                },
+                Some(&profile("Seedbox", "10.0.0.5")),
+            ),
+            "rustmission"
+        );
+        assert_eq!(
+            window_title(&ConnectionState::Disconnected, None),
+            "rustmission"
+        );
+    }
+
+    #[test]
+    fn notice_actions_only_follow_update_notices() {
+        let update = Notice {
+            id: 1,
+            kind: NoticeKind::Success,
+            title: UPDATE_NOTICE_TITLE.to_string(),
+            body: format!(
+                "rustmission 0.2.0 is available: {}",
+                "https://example.test/rel"
+            ),
+        };
+        assert_eq!(update.action_url(), Some("https://example.test/rel"));
+        let other = Notice {
+            title: "Torrent added".to_string(),
+            ..update.clone()
+        };
+        assert_eq!(other.action_url(), None);
+        let no_url = Notice {
+            body: "rustmission 0.2.0 is available".to_string(),
+            ..update.clone()
+        };
+        assert_eq!(no_url.action_url(), None);
+    }
+
+    #[test]
+    fn a_reset_notice_warns_and_names_the_backup() {
+        let notice = reset_notice();
+        assert_eq!(notice.kind, NoticeKind::Warning);
+        assert!(
+            notice.body.contains("settings.json.bak"),
+            "the body must name the preserved document: {}",
+            notice.body
+        );
+    }
 }

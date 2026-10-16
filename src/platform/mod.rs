@@ -56,3 +56,11 @@ pub fn system_startup_supported() -> bool {
 pub fn notifications_supported() -> bool {
     notify::supported()
 }
+
+/// Open a URL in the operating system's default browser (FR-129).
+///
+/// Nothing is downloaded and nothing is replaced: the browser owns the
+/// request, so the update link stays an install step the user performs.
+pub fn open_url(url: &str) -> Result<(), String> {
+    open::that_detached(url).map_err(|error| format!("Could not open {url}: {error}"))
+}

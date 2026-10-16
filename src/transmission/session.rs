@@ -17,14 +17,15 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::persist::secrets::{KeyringStore, SecretStore};
-use crate::persist::settings::{ServerProfile, SettingsStore};
-use crate::transmission::client::RpcClient;
+use crate::persist::settings::{certs_dir, ServerProfile, SettingsStore, TlsSecurity};
+use crate::transmission::client::{self, RpcClient};
 use crate::transmission::error::{ErrorKind, RpcError};
 use crate::transmission::map;
 use crate::transmission::types::{
     ActionResult, AddOutcome, Command, ConnectionState, DetailsView, Event, ListSnapshot, Notice,
     NoticeKind, RefreshTarget, TorrentAction, TorrentId, TorrentRow, TorrentSource, UploadOptions,
 };
+use crate::transmission::update;
 
 /// The title every failed connection attempt carries.
 const CONNECT_FAILED_TITLE: &str = "Connection failed";
@@ -41,8 +42,23 @@ pub const DETAILS_INTERVAL: Duration = Duration::from_secs(2);
 /// The title every failed tracker command carries (FR-096).
 const INVALID_ACTION_TITLE: &str = "Invalid action";
 
+/// The title of the manual "you're up to date" notice (FR-130).
+const UP_TO_DATE_TITLE: &str = "You're up to date";
+
+/// The title of a failed manual update check (FR-130).
+const UPDATE_FAILED_TITLE: &str = "Update check failed";
+
+/// How long an automatic update check is good for (FR-130).
+const UPDATE_CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// The process-wide tokio runtime the worker runs on.
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+
+/// The unix millisecond of the last automatic update check in this process,
+/// or zero when none has run. The settings schema carries no persisted
+/// timestamp, so the once-a-day guard lives in the process only
+/// (docs/DECISIONS.md).
+static LAST_AUTOMATIC_UPDATE_CHECK: AtomicU64 = AtomicU64::new(0);
 
 /// The worker's runtime, created on first use.
 pub fn runtime() -> &'static Runtime {
@@ -54,6 +70,21 @@ pub fn runtime() -> &'static Runtime {
             .build()
             .expect("the worker runtime must start")
     })
+}
+
+/// True when the automatic update check may run now; the attempt is recorded
+/// so a repeat within a day is refused (FR-130).
+///
+/// The guard is in-process: the settings schema has no field for the last
+/// check, so a fresh launch checks again.
+fn claim_automatic_update_check() -> bool {
+    let now = now_unix_ms() as u64;
+    let last = LAST_AUTOMATIC_UPDATE_CHECK.load(Ordering::SeqCst);
+    if now.saturating_sub(last) < UPDATE_CHECK_INTERVAL_MS {
+        return false;
+    }
+    LAST_AUTOMATIC_UPDATE_CHECK.store(now, Ordering::SeqCst);
+    true
 }
 
 /// The handle the user interface uses to send commands.
@@ -128,6 +159,18 @@ struct Session {
     version: String,
 }
 
+/// A certificate rejection waiting for the user's decision (FR-017, FR-018).
+///
+/// The DER stays here: the interface only ever sees the description, and the
+/// trust command only ever names the server.
+struct PendingCertificate {
+    server_id: String,
+    /// The profile of the failed attempt; the trust decision re-reads the
+    /// stored one.
+    profile: ServerProfile,
+    der: Vec<u8>,
+}
+
 /// The worker's private state.
 struct Worker {
     store: SettingsStore,
@@ -157,6 +200,8 @@ struct Worker {
     details_id: Option<TorrentId>,
     /// The view the open panel is showing.
     details_view: DetailsView,
+    /// The certificate rejection awaiting a trust decision (FR-017).
+    pending_certificate: Option<PendingCertificate>,
 }
 
 impl Worker {
@@ -177,11 +222,17 @@ impl Worker {
             details_task: None,
             details_id: None,
             details_view: DetailsView::Info,
+            pending_certificate: None,
         }
     }
 
     /// The command intake loop (worker-protocol.md §4).
     async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
+        // The launch check is automatic only (FR-130); Help → Check For
+        // Updates always runs later when the user asks.
+        if self.store.latest().automatic_updates {
+            self.check_for_updates(false);
+        }
         while let Some(command) = commands.recv().await {
             self.handle(command).await;
         }
@@ -190,6 +241,8 @@ impl Worker {
     async fn handle(&mut self, command: Command) {
         match command {
             Command::Connect { server, password } => self.connect(server, password).await,
+            Command::TrustCertificate { server_id } => self.trust_certificate(&server_id).await,
+            Command::ForgetStoredPassword { server_id } => self.forget_stored_password(&server_id),
             Command::Disconnect => self.disconnect(),
             Command::SetRefreshRate { millis } => {
                 self.refresh_rate_ms = millis;
@@ -204,17 +257,34 @@ impl Worker {
             Command::TrackerAdd { id, url } => self.tracker_add(id, url),
             Command::TrackerEdit { id, url, new_url } => self.tracker_edit(id, url, new_url),
             Command::TrackerRemove { id, url } => self.tracker_remove(id, url),
-            Command::CheckForUpdates => {}
+            Command::CheckForUpdates => self.check_for_updates(true),
             Command::Availability { ids } => self.request_availability(ids),
         }
     }
 
     /// Connect to a server (worker-protocol.md §5, FR-006, FR-008, FR-014).
     async fn connect(&mut self, server: ServerProfile, password: Option<String>) {
+        self.connect_with_prompt(server, password, true).await;
+    }
+
+    /// One connection attempt, optionally allowed to raise the certificate
+    /// prompt (FR-017, FR-018).
+    ///
+    /// The connect that follows a trust decision passes `allow_prompt = false`,
+    /// which is what makes the retry budget exactly one: a second TLS failure
+    /// is reported normally and never re-opens the modal.
+    async fn connect_with_prompt(
+        &mut self,
+        server: ServerProfile,
+        password: Option<String>,
+        allow_prompt: bool,
+    ) {
         // The previous session stops first, so no reply from it can be applied.
         self.stop_polling();
         self.stop_details();
         self.session = None;
+        // A new attempt supersedes any rejection still waiting for a decision.
+        self.pending_certificate = None;
 
         // The generation moves before any request is sent, so a reply from the
         // previous server can never be applied (I6).
@@ -264,8 +334,91 @@ impl Worker {
                 self.remember_used(&server);
                 self.start_polling();
             }
-            Err(error) => self.connect_failed(&server, &error),
+            Err(error) => {
+                if should_prompt_after_tls_error(&error, &server, allow_prompt)
+                    && self.prompt_for_certificate(&server).await
+                {
+                    return;
+                }
+                self.connect_failed(&server, &error);
+            }
         }
+    }
+
+    /// Fetch the certificate the failed handshake presented and raise the
+    /// trust prompt (FR-017, docs/desktop.md §Certificates).
+    ///
+    /// Returns true when the prompt was raised, which means the failure has
+    /// already been reported to the user and is never treated as a success. A
+    /// fetch that cannot produce a description falls back to the ordinary
+    /// failure report.
+    async fn prompt_for_certificate(&mut self, server: &ServerProfile) -> bool {
+        let Ok(der) = client::fetch_peer_certificate_async(server).await else {
+            return false;
+        };
+        let Ok(description) = client::describe_certificate(&der) else {
+            return false;
+        };
+        if server.certificate_fingerprint.as_deref()
+            == Some(description.fingerprint_sha256.as_str())
+        {
+            // The profile already trusts the certificate that just failed
+            // verification, so another decision would not change anything.
+            return false;
+        }
+        self.pending_certificate = Some(PendingCertificate {
+            server_id: server.id.clone(),
+            profile: server.clone(),
+            der,
+        });
+        self.emit_connection(ConnectionState::Disconnected);
+        let _ = self.events.send(Event::CertificateRejected {
+            server_id: server.id.clone(),
+            description,
+        });
+        true
+    }
+
+    /// Trust the certificate the user just saw and retry the connection exactly
+    /// once (FR-018, docs/desktop.md §Certificates).
+    ///
+    /// The PEM is written, the fingerprint is stored on the profile and in the
+    /// settings document, and verification stays on: `tls_security` is never
+    /// touched. The retry re-reads the stored profile and may not prompt again.
+    async fn trust_certificate(&mut self, server_id: &str) {
+        let Some(pending) = self.pending_certificate.take() else {
+            return;
+        };
+        if pending.server_id != server_id {
+            return;
+        }
+
+        let mut settings = self.store.latest();
+        let fingerprint =
+            match client::trust_certificate(&mut settings, server_id, &pending.der, &certs_dir()) {
+                Ok(fingerprint) => fingerprint,
+                Err(error) => {
+                    self.connect_failed(&pending.profile, &error);
+                    return;
+                }
+            };
+        // The decision is written through before the retry, so a CRASH between
+        // the two cannot lose a trust the user already gave.
+        if let Err(error) = self.store.save_now(&settings) {
+            tracing::warn!(
+                target: "rustmission::worker",
+                "the trust decision could not be saved: {error}"
+            );
+        }
+        tracing::info!(
+            target: "rustmission::worker",
+            "trusted the certificate {fingerprint} for {server_id}"
+        );
+
+        let Some(profile) = settings.server(server_id).cloned() else {
+            return;
+        };
+        self.connect_with_prompt(profile, None, false).await;
     }
 
     /// Drop the connection and stop every in-flight request (FR-014).
@@ -273,8 +426,24 @@ impl Worker {
         self.stop_polling();
         self.stop_details();
         self.session = None;
+        self.pending_certificate = None;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.emit_connection(ConnectionState::Disconnected);
+    }
+
+    /// Delete a removed profile's stored password (FR-008, FR-011).
+    ///
+    /// The keychain is the worker's to touch: the interface has already
+    /// dropped the profile from the document, and a removal must still
+    /// succeed when the keychain is unavailable, so a failure here is logged
+    /// and never surfaced.
+    fn forget_stored_password(&mut self, server_id: &str) {
+        if let Err(error) = self.secrets.delete(server_id) {
+            tracing::warn!(
+                target: "rustmission::worker",
+                "the stored password for {server_id} could not be deleted: {error}"
+            );
+        }
     }
 
     /// Report a failed attempt: back to disconnected, with the mapped message
@@ -319,6 +488,10 @@ impl Worker {
             settings.ui.notifications,
         ));
         self.poll_task = Some(handle);
+        // Contract §4 row 1: connect gets a full slim poll right away, not one
+        // interval later (FR-021). `Notify` keeps one permit, so the request
+        // is seen even when it lands before the fresh loop first waits.
+        self.refresh.request(RefreshTarget::Full);
     }
 
     /// Stop the poll loop; its in-flight request is dropped with it (I1).
@@ -656,6 +829,54 @@ impl Worker {
         });
     }
 
+    // -------------------------------------------------------------- Updates
+
+    /// Ask the release feed whether a newer version exists (FR-130,
+    /// docs/desktop.md §Updates).
+    ///
+    /// The request runs on the worker runtime, so it never blocks the command
+    /// loop or the list poll, and it never downloads anything. An automatic
+    /// check is silent unless there is an update to report; a check the user
+    /// asked for by hand always answers, also with "you're up to date" or the
+    /// error message.
+    fn check_for_updates(&mut self, manual: bool) {
+        if !manual && !claim_automatic_update_check() {
+            return;
+        }
+        let events = self.events.clone();
+        let current = env!("CARGO_PKG_VERSION");
+        runtime().spawn(async move {
+            match update::check_at(current, update::RELEASES_API).await {
+                Ok(Some(info)) => {
+                    let _ = events.send(Event::UpdateAvailable {
+                        version: info.version,
+                        url: info.url,
+                    });
+                }
+                Ok(None) if manual => {
+                    send_notice(
+                        &events,
+                        NoticeKind::Success,
+                        UP_TO_DATE_TITLE,
+                        &format!("rustmission {current} is the latest version."),
+                    );
+                }
+                Ok(None) => {}
+                Err(message) if manual => {
+                    send_notice(&events, NoticeKind::Error, UPDATE_FAILED_TITLE, &message);
+                }
+                Err(message) => {
+                    // An unreachable feed at launch is not worth a toast; the
+                    // Help menu is where the user asks for the error.
+                    tracing::debug!(
+                        target: "rustmission::worker",
+                        "automatic update check failed: {message}"
+                    );
+                }
+            }
+        });
+    }
+
     /// Record and publish a connection change.
     fn emit_connection(&mut self, connection: ConnectionState) {
         self.connection = connection.clone();
@@ -679,12 +900,47 @@ impl Worker {
     }
 }
 
+/// Whether a failed connect attempt may raise the certificate trust prompt
+/// (FR-017, FR-018).
+///
+/// Only a TLS failure of a user-initiated attempt against a profile whose
+/// verification is on qualifies. The connect that follows a trust decision
+/// passes `allow_prompt = false`, which is what caps the retry budget at
+/// exactly one: a second TLS failure is reported normally and never re-opens
+/// the modal.
+pub fn should_prompt_after_tls_error(
+    error: &RpcError,
+    profile: &ServerProfile,
+    allow_prompt: bool,
+) -> bool {
+    allow_prompt && error.kind.offers_trust_prompt() && profile.tls_security == TlsSecurity::Default
+}
+
 /// What woke the poll loop.
 enum Tick {
     /// The interval elapsed (FR-022).
     Periodic,
     /// The user asked for a refresh.
     Requested(RefreshTarget),
+}
+
+/// The `(full, ids)` shape of one list poll: a full poll carries no ids and
+/// reconciles, while every other target asks only for the rows it names
+/// (FR-021, FR-022, contract §4).
+fn list_poll_shape(target: &RefreshTarget) -> (bool, Option<Value>) {
+    match target {
+        RefreshTarget::Full => (true, None),
+        RefreshTarget::RecentlyActive => {
+            (false, Some(Value::String("recently-active".to_string())))
+        }
+        RefreshTarget::Ids(list) => {
+            let names: Vec<Value> = list
+                .iter()
+                .map(|id| Value::String(id.as_str().to_string()))
+                .collect();
+            (false, Some(Value::Array(names)))
+        }
+    }
 }
 
 /// The list poll loop: one request in flight, missed ticks skipped, a full
@@ -707,7 +963,9 @@ async fn poll_loop(
     ticker.tick().await; // the first tick fires at once; skip it
     let mut known: HashMap<TorrentId, TorrentRow> = HashMap::new();
     let mut lost = false;
-    // The first poll is always a full one.
+    // The connect poll is the immediate full one `start_polling` asks for
+    // (contract §4 row 1); this deadline makes any tick that sneaks in before
+    // it a full poll too, and it schedules the next 30 s reconcile.
     let mut next_full = Instant::now();
 
     loop {
@@ -723,20 +981,14 @@ async fn poll_loop(
         }
 
         // A full poll replaces the map and reconciles removals; every other
-        // poll asks only for what changed since the last one.
+        // poll asks only for what changed since the last one (FR-021, FR-022,
+        // contract §4): a periodic tick that is not the 30 s reconcile asks
+        // for the recently-active delta (row 2), and only a due tick asks for
+        // the full slim reconcile (row 3).
         let (full, ids) = match &tick {
-            Tick::Periodic => (Instant::now() >= next_full, None),
-            Tick::Requested(RefreshTarget::Full) => (true, None),
-            Tick::Requested(RefreshTarget::RecentlyActive) => {
-                (false, Some(Value::String("recently-active".to_string())))
-            }
-            Tick::Requested(RefreshTarget::Ids(list)) => {
-                let names: Vec<Value> = list
-                    .iter()
-                    .map(|id| Value::String(id.as_str().to_string()))
-                    .collect();
-                (false, Some(Value::Array(names)))
-            }
+            Tick::Periodic if Instant::now() >= next_full => (true, None),
+            Tick::Periodic => list_poll_shape(&PERIODIC_TARGET),
+            Tick::Requested(target) => list_poll_shape(target),
         };
         if full {
             next_full = Instant::now() + FULL_RECONCILE;
@@ -941,11 +1193,18 @@ async fn run_tracker_request(session: &Session, method: &str, arguments: Value) 
 
 /// Report a tracker command that could not be carried out (FR-096).
 fn send_tracker_failure(events: &UnboundedSender<Event>, message: &str) {
+    send_notice(events, NoticeKind::Error, INVALID_ACTION_TITLE, message);
+}
+
+/// Send one notice from a spawned task, which has no notice counter of its
+/// own. The toast host assigns its own stack keys and deduplicates by title
+/// and body (FR-058), so the zero is never displayed.
+fn send_notice(events: &UnboundedSender<Event>, kind: NoticeKind, title: &str, body: &str) {
     let _ = events.send(Event::Notice(Notice {
         id: 0,
-        kind: NoticeKind::Error,
-        title: INVALID_ACTION_TITLE.to_string(),
-        body: message.to_string(),
+        kind,
+        title: title.to_string(),
+        body: body.to_string(),
     }));
 }
 
@@ -1012,3 +1271,93 @@ pub fn refresh_interval(store: &SettingsStore) -> u64 {
 
 /// The refresh target a periodic tick uses (FR-022).
 pub const PERIODIC_TARGET: RefreshTarget = RefreshTarget::RecentlyActive;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persist::secrets::MemorySecretStore;
+    use crate::persist::settings::Settings;
+
+    /// The guard lives in a process static; the first claim is granted because
+    /// the empty static is older than a day, and an immediate second is not.
+    #[test]
+    fn the_automatic_update_check_is_claimed_once() {
+        assert!(claim_automatic_update_check());
+        assert!(!claim_automatic_update_check());
+    }
+
+    /// A settings path under the temporary directory; the worker never writes
+    /// it, so nothing has to exist or be cleaned up.
+    fn worker_settings_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!("rustmission-session-{name}-{}", std::process::id()))
+            .join("settings.json")
+    }
+
+    /// A worker whose keychain is a fake, so the command path is driven
+    /// without the real keychain.
+    fn worker_with_secrets(name: &str, secrets: Box<dyn SecretStore>) -> Worker {
+        let store = SettingsStore::new(worker_settings_path(name), Settings::default());
+        let (events, _event_rx) = unbounded_channel();
+        let mut worker = Worker::new(store, events);
+        worker.secrets = secrets;
+        worker
+    }
+
+    /// Removing a profile sends `ForgetStoredPassword`; the worker deletes the
+    /// keychain entry, which the interface may no longer touch itself (FR-011).
+    #[tokio::test]
+    async fn forgetting_a_password_deletes_the_worker_keychain_entry() {
+        let secrets = MemorySecretStore::default();
+        secrets.set("server-x", "hunter2").expect("set");
+        let mut worker = worker_with_secrets("forget", Box::new(secrets.clone()));
+
+        worker
+            .handle(Command::ForgetStoredPassword {
+                server_id: "server-x".to_string(),
+            })
+            .await;
+        assert_eq!(secrets.get("server-x"), None, "the entry is deleted");
+    }
+
+    /// A keychain whose deletion always fails, counting the attempts.
+    struct RefusingSecrets {
+        deletions: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SecretStore for RefusingSecrets {
+        fn get(&self, _server_id: &str) -> Option<String> {
+            None
+        }
+
+        fn set(&self, _server_id: &str, _password: &str) -> Result<(), String> {
+            Err("the keychain is unavailable".to_string())
+        }
+
+        fn delete(&self, _server_id: &str) -> Result<(), String> {
+            self.deletions.fetch_add(1, Ordering::SeqCst);
+            Err("the keychain is unavailable".to_string())
+        }
+    }
+
+    /// A removal must still succeed when the keychain is unavailable: the
+    /// worker attempts the deletion once and swallows the failure with a
+    /// warning instead of surfacing it (FR-011).
+    #[tokio::test]
+    async fn forgetting_a_password_survives_an_unavailable_keychain() {
+        let deletions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut worker = worker_with_secrets(
+            "refusing",
+            Box::new(RefusingSecrets {
+                deletions: Arc::clone(&deletions),
+            }),
+        );
+
+        worker
+            .handle(Command::ForgetStoredPassword {
+                server_id: "server-y".to_string(),
+            })
+            .await;
+        assert_eq!(deletions.load(Ordering::SeqCst), 1, "the deletion is tried");
+    }
+}

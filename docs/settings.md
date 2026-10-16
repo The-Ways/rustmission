@@ -2,7 +2,7 @@
 
 Store settings at `<config dir>/settings.json`. Store passwords only in the OS keychain, service `rustmission`, account `server:<server-id>`.
 
-On load, merge with defaults the way Electorrent’s `normalizeSettings` does: missing keys take the default, unknown keys are kept only if they are inside `extra` (ignore unknown keys). Corrupt JSON: move the file to `settings.json.bak` and start from defaults, then toast once that settings were reset.
+On load, merge with defaults the way Electorrent’s `normalizeSettings` does: missing keys take the default, unknown keys are ignored. Corrupt JSON: move the file to `settings.json.bak` and start from defaults, then toast once that settings were reset.
 
 Window bounds live in the same file under `window`.
 

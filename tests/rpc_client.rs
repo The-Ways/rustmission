@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use rustmission::persist::settings::{split_server_url, ServerProfile};
+use rustmission::persist::settings::{split_server_url, ServerProfile, Settings, SettingsStore};
 use rustmission::transmission::client::{RpcClient, MISSING_VERSION, SESSION_HEADER};
 use rustmission::transmission::error::ErrorKind;
 use rustmission::transmission::map::{
@@ -11,8 +11,10 @@ use rustmission::transmission::map::{
     tracker_edit_request, AddStep, FILES_FIELDS, INFO_EXTRA_FIELDS, PEERS_FIELDS, SLIM_FIELDS,
     TRACKERS_FIELDS, TRACKER_LOOKUP_FIELDS, TRACKER_NOT_FOUND,
 };
+use rustmission::transmission::session::{self, EventStream};
 use rustmission::transmission::types::{
-    DetailsView, TorrentAction, TorrentId, TorrentSource, UploadOptions,
+    Command, DetailsView, Event, ListSnapshot, RefreshTarget, TorrentAction, TorrentId,
+    TorrentSource, UploadOptions,
 };
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -830,4 +832,250 @@ async fn an_announce_url_that_is_not_in_the_torrent_is_reported_as_not_found() {
     assert!(
         tracker_edit_request(&torrent, &empty, "http://old.example.com/announce", None).is_err()
     );
+}
+
+// ---------------------------------------------------------------------------
+// The routine list polls (T092, FR-024, FR-136)
+// ---------------------------------------------------------------------------
+
+/// Fields a routine list poll must never ask for: the unbounded per-piece and
+/// per-peer arrays (FR-136) and the per-file arrays that belong to the Files
+/// view (FR-024).
+const FORBIDDEN_LIST_FIELDS: [&str; 6] = [
+    "pieces",
+    "peers",
+    "files",
+    "fileStats",
+    "priorities",
+    "wanted",
+];
+
+/// The `torrent-get` bodies among the received requests, in arrival order.
+fn list_bodies(requests: &[wiremock::Request]) -> Vec<serde_json::Value> {
+    requests
+        .iter()
+        .map(|request| serde_json::from_slice::<serde_json::Value>(&request.body).expect("json"))
+        .filter(|body| body["method"] == json!("torrent-get"))
+        .collect()
+}
+
+/// The next list snapshot, skipping connection and notice events.
+async fn next_list_snapshot(events: &mut EventStream) -> ListSnapshot {
+    loop {
+        if let Event::ListSnapshot(snapshot) = events.recv().await.expect("the worker stays alive")
+        {
+            return snapshot;
+        }
+    }
+}
+
+#[test]
+fn the_slim_list_fields_never_ask_for_pieces_or_peers() {
+    for forbidden in FORBIDDEN_LIST_FIELDS {
+        assert!(
+            !SLIM_FIELDS.contains(&forbidden),
+            "the routine list poll must never ask for {forbidden} (FR-024, FR-136)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn both_routine_list_polls_ask_only_for_the_slim_fields() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "version": "4.0.5", "torrents": [] }
+        })))
+        .mount(&server)
+        .await;
+
+    // The settings document is never read back; the worker only needs a path.
+    let store = SettingsStore::new(
+        std::env::temp_dir().join(format!(
+            "rustmission-slim-poll-{}.json",
+            server.address().port()
+        )),
+        Settings::default(),
+    );
+    let (commands, mut events) = session::start(store);
+    assert!(
+        commands.send(Command::Connect {
+            server: profile_for(&server),
+            password: None,
+        }),
+        "the worker must accept the connect command"
+    );
+    // The connect poll is a full one and immediate (contract §4 row 1); the
+    // interface sends no Refresh command to get it.
+    let full = tokio::time::timeout(Duration::from_secs(10), next_list_snapshot(&mut events))
+        .await
+        .expect("the full poll after connect must arrive");
+    assert!(full.full, "the first poll after connect is a full one");
+
+    // The full body is on the wire before the recently-active one is asked
+    // for, so the first torrent-get body is that full poll.
+    let first = list_bodies(&server.received_requests().await.expect("requests"));
+    assert!(!first.is_empty(), "the full poll must have been sent");
+    assert!(
+        first[0]["arguments"].get("ids").is_none(),
+        "the full poll carries no ids: {}",
+        first[0]
+    );
+
+    assert!(
+        commands.send(Command::Refresh {
+            target: RefreshTarget::RecentlyActive,
+        }),
+        "the worker must accept the refresh command"
+    );
+    let bodies = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let bodies = list_bodies(&server.received_requests().await.expect("requests"));
+            let saw_recently_active = bodies.iter().any(|body| {
+                body["arguments"]
+                    .get("ids")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("recently-active")
+            });
+            if saw_recently_active {
+                return bodies;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the recently-active poll must be sent");
+
+    assert!(commands.send(Command::Disconnect));
+
+    assert!(bodies.len() >= 2, "both polls are on the wire");
+    let expected = json!(SLIM_FIELDS);
+    let mut saw_recently_active = false;
+    for body in &bodies {
+        assert_eq!(body["method"], json!("torrent-get"));
+        let fields = body["arguments"]["fields"]
+            .as_array()
+            .expect("a fields array");
+        assert_eq!(
+            body["arguments"]["fields"], expected,
+            "a routine poll asks for the slim set and nothing else"
+        );
+        for forbidden in FORBIDDEN_LIST_FIELDS {
+            assert!(
+                !fields.contains(&json!(forbidden)),
+                "a routine poll must not ask for {forbidden}: {body}"
+            );
+        }
+        match body["arguments"]
+            .get("ids")
+            .and_then(serde_json::Value::as_str)
+        {
+            None => {}
+            Some("recently-active") => saw_recently_active = true,
+            Some(other) => panic!("a routine poll addresses only the recently-active set: {other}"),
+        }
+    }
+    assert!(
+        saw_recently_active,
+        "the recently-active poll must have been observed"
+    );
+}
+
+/// The automatic poll path (T037, FR-021, FR-022; contract §4 rows 1-2): the
+/// connect poll is full and immediate, and every interval after it asks only
+/// for the daemon's recently-active delta. No `Command::Refresh` is sent, so
+/// this proves the shape the loop chooses on its own.
+#[tokio::test]
+async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_deltas() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "version": "4.0.5", "torrents": [] }
+        })))
+        .mount(&server)
+        .await;
+
+    // A short interval keeps the test quick; the worker uses whatever the
+    // store holds (`Duration::from_millis(refresh_rate_ms.max(1))`).
+    let settings = Settings {
+        refresh_rate_ms: 250,
+        ..Settings::default()
+    };
+    let store = SettingsStore::new(
+        std::env::temp_dir().join(format!(
+            "rustmission-auto-poll-{}.json",
+            server.address().port()
+        )),
+        settings,
+    );
+    let (commands, mut events) = session::start(store);
+    assert!(
+        commands.send(Command::Connect {
+            server: profile_for(&server),
+            password: None,
+        }),
+        "the worker must accept the connect command"
+    );
+
+    // Row 1: the first poll is full and arrives without any command.
+    let full = tokio::time::timeout(Duration::from_secs(10), next_list_snapshot(&mut events))
+        .await
+        .expect("the full poll on connect must arrive");
+    assert!(full.full, "the connect poll is a full one");
+
+    // Row 2: the next interval asks for the recently-active delta, still with
+    // no command from the interface.
+    let bodies = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let bodies = list_bodies(&server.received_requests().await.expect("requests"));
+            let saw_recently_active = bodies.iter().any(|body| {
+                body["arguments"]
+                    .get("ids")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("recently-active")
+            });
+            if saw_recently_active {
+                return bodies;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the automatic recently-active poll must be sent");
+
+    assert!(commands.send(Command::Disconnect));
+
+    let expected = json!(SLIM_FIELDS);
+    let mut full_polls = 0;
+    let mut recent_polls = 0;
+    for body in &bodies {
+        assert_eq!(body["method"], json!("torrent-get"));
+        let fields = body["arguments"]["fields"]
+            .as_array()
+            .expect("a fields array");
+        assert_eq!(
+            body["arguments"]["fields"], expected,
+            "a routine poll asks for the slim set and nothing else"
+        );
+        for forbidden in FORBIDDEN_LIST_FIELDS {
+            assert!(
+                !fields.contains(&json!(forbidden)),
+                "a routine poll must not ask for {forbidden}: {body}"
+            );
+        }
+        match body["arguments"]
+            .get("ids")
+            .and_then(serde_json::Value::as_str)
+        {
+            None => full_polls += 1,
+            Some("recently-active") => recent_polls += 1,
+            Some(other) => {
+                panic!("an automatic routine poll addresses only the recently-active set: {other}")
+            }
+        }
+    }
+    assert!(full_polls >= 1, "the full connect body is on the wire");
+    assert!(recent_polls >= 1, "the recently-active body is on the wire");
 }

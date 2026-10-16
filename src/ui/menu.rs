@@ -27,6 +27,9 @@ pub mod id {
     pub const ADD_ADVANCED: &str = "file.add-advanced";
     pub const PASTE_URL: &str = "file.paste-url";
     pub const PASTE_URL_ADVANCED: &str = "file.paste-url-advanced";
+    /// Quit on Windows and Linux, where the File menu owns Exit. macOS keeps
+    /// the native application-menu Quit instead.
+    pub const QUIT: &str = "file.quit";
     pub const FIND: &str = "edit.find";
     pub const SELECT_ALL: &str = "edit.select-all";
     pub const DETAILS: &str = "action.details";
@@ -158,7 +161,13 @@ fn append_file_menu(menu: &Menu) {
         let _ = file.append(&PredefinedMenuItem::separator());
         let _ = file.append(&item(id::SETTINGS, "Settings…", true, Some("Ctrl+,")));
         let _ = file.append(&PredefinedMenuItem::separator());
-        let _ = file.append(&PredefinedMenuItem::quit(Some("Exit")));
+        // `PredefinedMenuItem::quit` is handled natively only on macOS; muda
+        // leaves it unsupported on Linux and its Windows fallback is a bare
+        // quit message that never reaches this application's own exit path.
+        // Exit is therefore a real item here and dispatches to the same window
+        // close `platform::tray::quit` uses, so Quit always exits, close-to-tray
+        // or not (FR-123, docs/ui.md §Menus).
+        let _ = file.append(&item(id::QUIT, "Exit", true, Some("CmdOrCtrl+Q")));
     }
     let _ = menu.append(&file);
 }
@@ -320,6 +329,7 @@ pub enum MenuCommand {
     Settings,
     Add { advanced: bool },
     PasteUrl { advanced: bool },
+    Quit,
     Find,
     SelectAll,
     Details,
@@ -348,6 +358,7 @@ pub fn command_for(raw: &str) -> Option<MenuCommand> {
         ADD_ADVANCED => MenuCommand::Add { advanced: true },
         PASTE_URL => MenuCommand::PasteUrl { advanced: false },
         PASTE_URL_ADVANCED => MenuCommand::PasteUrl { advanced: true },
+        QUIT => MenuCommand::Quit,
         FIND => MenuCommand::Find,
         SELECT_ALL => MenuCommand::SelectAll,
         DETAILS => MenuCommand::Details,
@@ -425,6 +436,10 @@ pub fn run(command: MenuCommand, mut state: AppState, commands: &CommandSender) 
 
     match command {
         MenuCommand::Settings => state.settings_open.set(true),
+        // Exit/Quit leaves the process through the same window close the tray
+        // uses, which works with close-to-tray on and off on every platform
+        // (FR-123).
+        MenuCommand::Quit => crate::platform::tray::quit(),
         MenuCommand::Add { advanced } => add_from_picker(state, commands, advanced),
         MenuCommand::PasteUrl { advanced } => paste_url(state, commands, advanced),
         MenuCommand::Find => state.focus_search.set(true),
@@ -483,7 +498,9 @@ pub fn run(command: MenuCommand, mut state: AppState, commands: &CommandSender) 
             }
         }
         MenuCommand::LearnMore => {
-            let _ = crate::platform::files::open_path(std::path::Path::new(PROJECT_URL));
+            if let Err(message) = crate::platform::open_url(PROJECT_URL) {
+                tracing::warn!("{message}");
+            }
         }
         MenuCommand::CheckUpdates => {
             commands.send(Command::CheckForUpdates);
@@ -578,4 +595,25 @@ pub fn MenuBar() -> Element {
     });
 
     rsx! {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The File menu's Exit is a real item, not a predefined one: it reaches
+    /// `run` and quits through the tray's window close (FR-123).
+    #[test]
+    fn exit_maps_to_quit_without_a_selection() {
+        assert_eq!(command_for(id::QUIT), Some(MenuCommand::Quit));
+        assert!(!needs_selection(&MenuCommand::Quit));
+    }
+
+    /// The predefined Quit on macOS never carries our id, so no command is
+    /// built for it; AppKit handles it.
+    #[test]
+    fn quit_ids_are_the_ones_the_menu_builds() {
+        assert_eq!(id::QUIT, "file.quit");
+        assert!(command_for("quit").is_none());
+    }
 }

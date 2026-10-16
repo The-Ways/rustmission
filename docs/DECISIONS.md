@@ -140,3 +140,475 @@ them into a struct would move the same fields behind one name without changing
 the loop. Both keeps `cargo clippy -D warnings` green. The `const fn`
 `*_from(&str)` helpers in `src/ui/settings/general.rs` were made plain `fn`
 because matching on `&str` is not allowed in a `const fn` on stable.
+
+## 2026-10-16 - The Layout list reorders by buttons, with native drag as a bonus (T078)
+
+`src/ui/settings/layout.rs` draws the drag handle the contract asks for and
+wires it to the webview's native drag events (`ondragstart`, `ondragover`,
+`ondrop`, `ondragend`; events from file drags are ignored). The reorder
+guarantee, however, does not rest on them: every row also carries explicit
+"Move up" and "Move down" buttons. A drag handle has no keyboard path, and the
+Dioxus desktop drag payload cannot be populated from Rust - the webview hands
+the handler a glued `SerializedDataTransfer` whose setters are no-ops - so a
+drag only begins where the engine allows one with an empty transfer. The
+buttons behave identically on every platform and their `shift`/`relocate`
+helpers are unit-tested, so they are the mechanism the tab commits to; the
+handle stays for pointer users on the engines where the native drag does
+start.
+
+## 2026-10-16 - The update check's once-a-day guard is in-process (T089)
+
+`docs/desktop.md` §Updates asks for the release feed to be checked "on launch,
+at most once a day", but the settings schema (`contracts/settings-schema.md`
+§3) has no persisted timestamp for the last check, and adding one would change
+that document. The honest reading is an in-process guard:
+`src/transmission/session.rs` records the unix millisecond of the last
+automatic check in a process static and refuses a repeat within 24 hours. A
+process that restarts more than once a day therefore checks once per launch;
+persisting the timestamp needs a settings-schema change and is left out of v1.
+Help → Check For Updates is never throttled, because that is the on-demand
+path (FR-130).
+
+The launch check stays silent unless there is an update to report; the "you're
+up to date" success notice and the error notice appear only for a check the
+user asked for by hand, which is what the docs reserve the "also toasts"
+wording for. A release body whose `tag_name` is not a semver is an error, not
+"up to date", so a manual check never claims to be current on a payload it
+could not compare.
+
+Nothing is ever downloaded or replaced: `src/transmission/update.rs` makes
+exactly one GET against `RELEASES_API`, and `tests/update_check.rs` proves
+through wiremock's request log that this single GET is the only HTTP
+interaction - a realistic payload carrying `browser_download_url` assets
+triggers no second request - while the release page itself is only ever opened
+in the system browser.
+
+## 2026-10-16 - Packaging runs through `dx bundle` with the formats on the command line (T090)
+
+`docs/desktop.md` §Packaging names the formats (macOS `.app` + `.dmg`, one
+64-bit Windows installer, Linux `.deb` + AppImage) but dioxus-cli 0.7.10 has no
+config-file key for them: the `BundleConfig` schema knows `icon`, `resources`,
+`identifier`, `publisher` and per-platform subtables, while the format set is
+the `--package-types` flag of `dx bundle`. `scripts/bundle.sh` therefore
+spells each platform's documented set out explicitly, one repeated flag per
+type: `--package-types macos --package-types dmg`, `--package-types nsis`,
+`--package-types deb --package-types appimage`. The defaults would not have
+matched by accident either - 0.7.10 defaults Linux to AppImage only, so the
+`.deb` exists only because the script asks for it - and every invocation passes
+`--release`, because a plain `dx bundle` builds the `desktop-dev` profile.
+
+Windows ships as NSIS because that is the `dx bundle` default and the "one
+installer" the docs ask for; MSI would drag in the WiX toolchain
+(candle.exe/light.exe) for no benefit. NSIS also consumes
+`[bundle.windows.nsis] license`, which is how the repository LICENSE reaches
+the installer's license page. Its macOS sibling `[bundle.macos] license` is in
+the schema but never read by the 0.7.10 macOS bundler, so the LICENSE travels
+as a `[bundle] resources` entry instead, copied by the bundler into every
+package's resource directory (macOS `Contents/Resources/`, the Windows install
+directory, Linux `usr/lib/Rustmission/`). The file itself is currently missing
+from the repository root; `scripts/bundle.sh` stops a real run and says so, and
+a dry run only warns.
+
+`[bundle] name` was dropped from Dioxus.toml: it is not a key of the 0.7
+schema (unknown keys are ignored silently), and the bundled product name
+already comes from `[application] name` and the binary ("Rustmission").
+
+The icon stays a single SVG source, but 0.7.10 rasterizes it for Linux
+packages only: a macOS bundle wants `.icns`/`.png` and a Windows exe wants a
+`.ico`, and the CLI carries no SVG converter - and because every path listed in
+`[bundle] icon` is canonicalized at startup, a derived `.icns` cannot be
+pre-listed before the script generates it. Instead the macOS branch of
+`scripts/bundle.sh` exports an `.icns` from `assets/icon.svg` at bundle time
+and installs it into the finished `.app` after `dx bundle` succeeds (the
+bundler does not ad-hoc sign by default, so editing the bundle afterwards is
+safe). The `.app` copy the `.dmg` is assembled from is made during `dx bundle`,
+before that step, so the DMG currently carries the default Dioxus icon; a
+Windows `.ico` generated the same way is a follow-up. Cargo-bundle and
+appimagetool/linuxdeploy were considered as direct alternatives; wrapping the
+single `dx` toolchain instead keeps dependency, profile and resource handling
+consistent with the rest of the build.
+
+`dx bundle --platform <p>` keeps the host target triple, so bundling Windows
+or Linux from a foreign host would wrap a Mach-O/ELF binary in a foreign
+package format. `scripts/bundle.sh windows|linux` refuses with an explanation
+on a non-matching host, and `all` builds the host's platform and says why it
+skipped the rest.
+
+## 2026-10-16 - Certificate trust writes a PEM and never turns verification off (T083, T087)
+
+`docs/desktop.md` §Certificates asks the TLS failure path to fetch the peer
+certificate "without treating it as success" and to trust it as an additional
+root. The fetch is therefore a diagnostic one: a plain TCP connection and a
+rustls handshake whose `ServerCertVerifier` accepts and captures the presented
+chain, driven through a blocking `TcpStream` on `spawn_blocking` with the
+connect timeout. No request is ever sent over it, its success is never a
+connection result, and its failure falls back to the ordinary `connect_failed`
+report, which keeps the connection down.
+
+A trust decision is encoded exactly as FR-018 reads: the DER is written to
+`certs/<sha256>.pem` (lower-case hex, no separators, so the fingerprint *is*
+the file name) and the fingerprint is stored on the profile and in
+`Settings.certificates`; `tls_security` is never touched, so verification stays
+on with that certificate as a root and insecure TLS remains a separate
+explicit action. `RpcClient::new` loads the PEM only for the profile that
+carries the fingerprint and only while security is `Default`.
+
+The prompt budget is exactly one per user-initiated attempt:
+`session::should_prompt_after_tls_error` gates on an explicit `allow_prompt`
+flag, which the connect that follows a trust decision passes as `false`. A
+second TLS failure after a trust is reported normally and never re-opens the
+modal; a fresh user-initiated connect may prompt again.
+
+Two implementation notes. The DER parsing (subject/issuer commonName OIDs,
+UTCTime/GeneralizedTime, self-signed by identical Name bytes, SHA-256) is a
+small hand-rolled definite-length reader instead of a new `x509-parser`
+dependency: the six fields are all the modal needs, and the reader fails
+closed into the ordinary error report on anything it cannot parse. The
+certificate code lives in `src/transmission/client.rs` rather than a new
+`src/transmission/certificate.rs` module because registering a module needs
+`src/transmission/mod.rs`, which is outside this task's file ownership; the
+section is delimited by its own comment banner and the public names are
+unchanged.
+
+## 2026-10-16 - The worker owns the keychain; the PEM belongs to certs_dir (T096)
+
+A layer-boundary audit found the user interface reaching through two module
+boundaries, and this wave moves both calls behind their owners.
+
+Removing a server is a document edit the interface performs, but the keychain
+is the worker's: every other keychain call already runs there, over `Worker`'s
+`Box<dyn SecretStore>`. `state::remove_profile` therefore no longer takes a
+`SecretStore` and no longer touches the keychain; it still removes the profile,
+the trusted-certificate reference, and the PEM. The Servers tab sends the new
+`Command::ForgetStoredPassword` over its existing command channel, and the
+worker deletes the entry, logging a failure with `tracing::warn!` instead of
+surfacing it - a removal must still succeed when the keychain is unavailable.
+
+The certificate PEM is `certs_dir()`'s business, so `persist::settings` now
+owns both the read (`read_certificate_pem`, whose message keeps the existing
+"The trusted certificate <fingerprint> could not be read." wording that the
+connect-failure notice shows) and the delete (`delete_certificate_file`, where
+a missing file is still a success). `RpcClient::new` and
+`state::remove_profile` call those instead of `std::fs::read` and
+`std::fs::remove_file`. The trust decision's PEM write stays in the client,
+next to the fingerprint and PEM encoding it needs, because it is the worker
+that invokes it and the write is not what the audit flagged.
+
+The keychain assertion that used to live in `tests/settings.rs` moved with the
+behaviour: `session::tests` drives the command against a `MemorySecretStore`,
+with a refusing fake covering the unavailable-keychain case, while the
+settings test keeps asserting what that layer still owns - the profile, the
+certificate reference, and the PEM file.
+
+## 2026-10-16 - The tray, the inbound handoff queue, and the background login item (T084, T085, T086)
+
+The tray is dioxus-desktop's own: `init_tray_icon` (called from a hook inside
+`App`, because it `provide_context`s the icon), a two-item menu built in
+`platform/tray.rs` whose ids are the module's `command` constants,
+`use_tray_menu_event_handler` for the menu events, and
+`Config::with_tray_icon_show_window_on_click(true)` for click-to-show - the
+click itself is handled inside dioxus-desktop's `handle_tray_icon_event`, so
+this side registers no icon handler and cannot double-show. The icon is
+dioxus-desktop's bundled fallback (`init_tray_icon(menu, None)`): the
+repository ships `assets/icon.svg` only and the decoder behind
+`icon_from_path` cannot read SVG, so a raster tray icon waits for the bundle
+work. `platform::tray::supported()` remains the one gate, and it is false on
+Linux.
+
+Two consequences shape `src/main.rs` and `src/app.rs`. First, Quit closes the
+window for real: it switches the close behaviour to `WindowCloses` and calls
+`DesktopContext::close`, so the process leaves through its event loop rather
+than being pulled out from under the webview and the icon. That is why
+`exits_when_last_window_closes` is now always on - hiding the window (the
+close-to-tray path) never empties the window list, so the flag quits nothing by
+itself, and a runtime switch from close-to-tray on to off still quits on close
+because an effect mirrors `main.rs`'s behaviour whenever the setting changes.
+Second, Show and the second-launch "show" message only call
+`set_visible(true)`/`set_focus()`; the window is hidden, never destroyed, so
+there is nothing to rebuild.
+
+Everything inbound lands in `platform::magnet::Inbox`: the launch argument, a
+URL the operating system opens (macOS delivers those as `Event::Opened` Apple
+Events, captured with `Config::with_custom_event_handler` before the webview
+even mounts, with `file://` URLs turned back into paths), and the message a
+second launch forwards. The root component drains it one magnet at a time into
+`AppState::pending_magnet`, so a handoff waits for the next successful
+connection in this process through the same path a paste uses (FR-126); a
+second magnet queues behind the first instead of replacing it. The
+`StartupArgument` context that used to park the launch argument is gone - there
+is exactly one inbound queue now.
+
+The single-instance handoff keeps the loopback listener and the
+`<config>/instance.port` file rather than the "local socket in the config dir"
+docs/desktop.md names. A socket would need two implementations (unix socket,
+named pipe) for no behavioural gain: the trust boundary is the same - loopback
+plus a user-owned port file - and the port file is one mechanism on all three
+targets. The wire is one line: the magnet, URL, or path, or the sentinel `show`
+for a launch with nothing to add, so a double click on the icon raises the
+running window instead of doing nothing. A missing or stale port file fails the
+connect and the second process still returns from `main` cleanly.
+
+Windows magnet registration was completed while verifying it: the class default
+alone is not a handler, so `HKCU\Software\Classes\magnet` now also carries the
+`URL Protocol` marker and `shell\open\command` = `"<exe>" "%1"` (the value is
+built by `open_command`, unit-tested; the registry calls themselves are
+Windows-only and were read, not run, on this macOS machine). macOS stays a true
+no-op, and that was checked: the scheme has to come from the bundle's
+`CFBundleURLTypes`, and **nothing declares it today**. Dioxus.toml has no such
+key (the 0.7.10 config schema has no Info.plist hook at all), and
+`scripts/bundle.sh` only patches `CFBundleIconFile`. The claim in
+docs/platform-parity.md that "the bundle declares the scheme" is therefore not
+true yet, and until it is, a magnet link opened in Finder never reaches
+rustmission on macOS. The fix belongs in packaging - the bundle script already
+rewrites Info.plist for the icon and could add `CFBundleURLTypes` (and
+`CFBundleDocumentTypes` for `.torrent`) the same way - and the Apple Event
+runtime path above is in place for when that lands.
+
+The login item now differs by mode. `startup::launch_args` gives `background`
+the one argument `--background` and `open` none; `apply` re-asserts the entry on
+every launch because `auto-launch` cannot read an entry's arguments back, so
+rewriting is the only way a switch between the modes is honoured (macOS
+LaunchAgent plist, Windows per-user Run value - the crate's defaults, no new
+dependency). `main.rs` parses the argument with an explicit walk over
+`std::env::args()` (the old `nth(1)` dropped every `-`-prefixed argument) and
+builds the window with `with_visible(false)`; dioxus desktop creates the window
+hidden and only shows it after the webview loads, so nothing flashes. A hidden
+window is not a closed one, so a background start keeps running with the tray.
+On Linux, where no tray is offered, a second launch's `show` message is the way
+back to a `--background` window.
+
+One gap closed on the way: `resolve_startup` (FR-012) had no caller, so no
+launch ever connected on its own. The root component now sends
+`Command::Connect` for the resolved profile on mount - a background start
+connects exactly like an open one - while a preference that resolves to nothing
+leaves the welcome form up.
+
+Not exercised here (no visual inspection): the icon actually appearing in the
+menu bar, Show and icon clicks raising the window, closing hiding versus
+quitting, and the Windows registry writes. What did run on this machine, with
+the log as evidence: a `--background` instance stayed alive and logged `the
+tray icon is installed`; a second launch carrying a magnet exited 0, and the
+first logged both the forwarded link and "holding a handed-over source until a
+server is up"; a third launch with no argument produced the `show` message and
+`showing the window`.
+
+## 2026-10-16 - The macOS bundle declares the magnet scheme and .torrent documents; Exit quits on Windows and Linux (T090, FR-123, FR-125)
+
+This closes the packaging gap named at the end of the tray entry above.
+
+`platform::magnet::register_handler` is a true no-op on macOS because the
+`magnet:` scheme belongs to the bundle's Info.plist, and the 0.7.10 bundler
+generates no declarations: `[bundle.macos] info_plist_path` exists in the
+schema, but that key replaces the whole generated plist (identifier, version,
+icon, minimum system version, category, copyright), so taking it would move
+those keys into a hand-maintained file that has to track the bundler.
+`scripts/bundle.sh` instead patches the generated plist after `dx bundle`,
+with `plutil`, next to the existing icon patch:
+
+- `CFBundleURLTypes` declares the `magnet` scheme for
+  `info.theways.rustmission`; the runtime Apple Event path (`Event::Opened`
+  in `src/main.rs`) is already waiting for it.
+- `CFBundleDocumentTypes` declares the `torrent` extension (role Viewer, rank
+  Owner), so a `.torrent` opened in Finder is delivered to the app and enters
+  the shared add path like Add Torrent.
+
+Both writes are idempotent - `plutil -extract` decides between `-replace` and
+`-insert`, so a second run over an already-patched `.app` converges instead of
+erroring - and a missing `plutil` fails the run loudly.
+
+`dx bundle` creates the `.dmg` from the `.app` in the same pass, before the
+script can patch anything, so the macOS branch rebuilds the `.dmg` from the
+patched `.app` with the exact shape and command dioxus-cli 0.7.10 uses
+(`src/bundler/macos.rs`): a staging folder holding the `.app` and an
+`/Applications` symlink, fed to `hdiutil create -volname <bundle name>
+-srcfolder <staging> -ov -format UDZO`. The replacement is written to a temp
+path and moved over the original, so a failing `hdiutil` leaves the dmg `dx`
+wrote intact, and a `.app`-only install works regardless.
+
+Verified on this macOS host, which has no `dx` on PATH: `DRY_RUN=1 bash
+scripts/bundle.sh macos` prints the new steps and `bash -n` passes; a fake
+`dx` that writes the `.app`/`.dmg` shape of 0.7.10 drove the real code path -
+the script exported the `.icns`, patched the plist, rebuilt the `.dmg`, and
+the mounted image carried the patched `Info.plist` and the Applications
+symlink. The replace branch itself was run twice against a hand-written dummy
+plist. Not verified: the real `dx bundle` output, and LaunchServices actually
+delivering a magnet or `.torrent` to the installed app (no visual
+inspection). The parity document now states that these declarations live in
+the bundle, so the OS-level checks must run against the packaged `.app`.
+
+The same wave fixed Quit on Windows and Linux. `src/ui/menu.rs` built the File
+menu from `PredefinedMenuItem::quit`, which is native on macOS only: muda
+documents it as unsupported on Linux (the item is silently dropped) and its
+Windows fallback is a bare quit message outside this application's exit path.
+Exit is now a real item (`CmdOrCtrl+Q`) whose `MenuCommand::Quit` dispatches
+to `platform::tray::quit()`, the window close the tray already uses, which
+leaves the process with close-to-tray on or off. The macOS application menu
+keeps its native predefined Quit, and a unit test pins the id/command
+mapping.
+
+## 2026-10-16 - The performance budgets measured on the release build: three misses, each with named work to remove (T091, T093; FR-132 - FR-137, SC-004 - SC-006)
+
+`scripts/measure_budgets.sh` is the one command: it builds release, checks the
+offline fixture, launches the app twice against an isolated HOME, runs the
+release snapshot test, and prints one table, exiting 1 on any failure. Its
+fixture is `scripts/mock_daemon.py`, a dependency-free Python 3 daemon that
+serves the 409 handshake, `session-get`, and a deterministic 0- or
+2,000-torrent slim `torrent-get`, logging every request with the exact
+response byte count. The daemon exists because a budget cannot be measured
+without a 2,000-torrent daemon and the measurement host has none; it is a
+dev-only artifact, not product code (`tests/scope_guard.rs` does not walk
+`scripts/`). `tests/budgets.rs` is the release-only snapshot test that prints
+the `budget:` lines the script reads. Nothing in `src/` was touched to
+measure: the bytes come from the daemon, the memory from `ps`/`vmmap`, and the
+timing from the release test.
+
+Machine and build (what `docs/acceptance.md` M8 asks to record): macOS 26.5.2
+(build 25F84), Apple M3 Max, Mac15,10, 36,864 MiB RAM, arm64, Python 3.9.12;
+cold `cargo build --release` 30.6 s, warm 0.3 s; the binary is 5,019,696 B
+(4.79 MiB, 5.02 decimal MB).
+
+```
+BUDGET                                           MEASURED                                             LIMIT        VERDICT
+------                                           --------                                             -----        -------
+release binary before the OS webview             5019696 B (4.79 MiB)                                 25 MiB       PASS
+routine list payload, 2,000 torrents             2185443 B (2.08 MiB)                                 2 MiB        FAIL
+payload carries no pieces/peers keys             none                                                 never        PASS
+idle RSS, connected, 0 torrents                  109592576 B (104.52 MiB)                             80 MiB       FAIL
+RSS, 2,000 torrents, details closed              160022528 B (152.61 MiB)                             150 MiB      FAIL
+live 2,000-torrent list response bytes           2185443 B (2.08 MiB)                                 2 MiB        FAIL
+live payload has no pieces/peers keys            -                                                    never        PASS
+snapshot frame, 2,000 rows, apply + visible      6.998 ms median (apply alone 6.091 ms, delta 0.797 ms) 16 ms        PASS
+first frame, warm, first RPC received - PROXY    0.259663 s                                           1.0 s        PROXY PASS
+first usable content, warm, first list - PROXY   2.265648 s (includes one 2 s poll interval)          not a budget info
+cold launch, run 1, first RPC - PROXY            0.731011 s                                           not a budget info
+```
+
+How each number was taken:
+
+- Binary: `stat -f %z target/release/rustmission`, before any webview runs.
+- Payload: the mock serializes the 41 `map.rs::SLIM_FIELDS` names for
+  deterministic rows. `--check-only --torrents 2000` builds the exact body a
+  real daemon would send for that field list: 2,185,443 B = 1,092.7 B per
+  torrent, of which 567 B are the 41 key names and their punctuation. The
+  live run's first full response is the same 2,185,443 B, so the fixture is
+  not a model of the payload, it is the payload. The pieces/peers scan is
+  empty offline and absent live (FR-024, FR-136). The daemon log shows the
+  app polls `session-get` + a full `torrent-get` (all 41 fields, no `ids`)
+  every 2 s and never sends `"recently-active"` (0 B from those kinds), so the
+  measured response is exactly what the client asks for.
+- RSS: isolated `HOME=<mktemp -d>`, with `settings.json` seeded under
+  `$HOME/Library/Application Support/info.theways.rustmission` (the macOS
+  `config_dir()`) pointing at the mock daemon, `startup:"default"`,
+  `refresh_rate_ms:2000`, `automatic_updates:false`. The script proves the app
+  used it: the rewritten `settings.json` carries `last_used_unix_ms > 0` and
+  `instance.port` exists. RSS is the max of 20 `ps -o rss=` samples, 0.5 s
+  apart, starting after the first full `torrent-get`; the app process has no
+  child processes, so this is the whole app (the webview's helper processes
+  are not its children). `ps` counts resident shared framework pages; a
+  separate probe with the same harness (`vmmap -summary`) measured at 0
+  torrents a 30.8 MiB physical footprint (peak 33.1) of which 18.0 MiB is the
+  default malloc zone, against 108,048 KiB `ps` RSS; at 2,000 torrents 61.1
+  MiB (peak 67.6) against 157,920 KiB, the malloc zone at 58.3 MiB (44.6
+  dirty). Per row that is +30.3 MiB footprint, +40.3 MiB malloc zone, and
+  +48.1-48.7 MiB `ps` RSS for 2,000 rows, against 1,092.7 B of payload per row.
+- Snapshot: `cargo test --release --test budgets -- --nocapture`, 40
+  iterations. A full 2,000-row `apply_snapshot` alone: 6.091 ms median (p95
+  6.844, max 6.957); a 20-row delta: 0.797 ms median; `apply_snapshot` plus
+  the `visible()` clone/sort the table runs on that same frame: 6.998 ms
+  median (p95 7.842, max 7.992). Frame medians across the day's three full
+  runs: 6.998, 7.367, 7.410 ms. The 16 ms assert runs only under
+  `--release`; the test prints `debug_build=1` and skips otherwise. The test
+  reads its own output lines because this host's `grep` colors piped output
+  (`ESC[1;35;40m` around matches), which corrupted a `grep -o` parse.
+- First frame, FR-134: not measured, because no paint timestamp exists
+  anywhere in the app or its webview. The two rows labelled PROXY time what
+  can be observed: process start to the first RPC the daemon receives (the
+  app mounted and connected there, after the webview loaded; 0.259663 s warm,
+  0.731011 s cold), and process start to the first full `torrent-get`
+  (2.265648 s warm; the poll loop deliberately skips its first tick, so this
+  includes one full 2 s refresh interval and is not a paint time). Neither
+  row is a FR-134 verdict.
+- Not measured: dropped frames (needs compositor instrumentation), and
+  anything under a debug build.
+
+Every verdict is the same whether MB means 1,000,000 bytes or 1,048,576: idle
+is 109.59 decimal MB / 104.52 MiB against 80; loaded 160.02 decimal MB /
+152.61 MiB against 150; payload 2.19 decimal MB / 2.08 MiB against 2 (the
+script prints both readings for the payload).
+
+Misses, and the work to remove (FR-137 and T093: less work, never threads and
+never caching whole payloads):
+
+**Payload, 2,185,443 B against 2,097,152 (88,291 B = 4.2% over).** The table
+renders 8 columns by default (Name, Size, Down, Up, Progress, Label, Date
+Added, Date Completed; `ColumnKey::default_enabled`), but the poll sends all
+41 slim fields every 2 s. `downloadDir` is read only by the Info pane and its
+removal alone measures 2,103,443 B - still 6,291 B over, which shows how
+tight this is. Removing the four fields no default column reads
+(`downloadDir`, `group`, `isPrivate`, `bandwidthPriority`) measures 2,001,561
+B. The real remedy is to poll the union of enabled columns plus the
+identity/status/filter/sort keys: those 18 names measure 1,220,572 B (1.16
+MiB). `trackers` is 477,294 B of the whole miss (2,185,443 -> 1,708,149 B
+without it); the Tracker sidebar/filter can be fed from a one-off fetch
+instead of every recurring row. Reproduce:
+`python3 scripts/mock_daemon.py --torrents 2000 --check-only [--fields <list>]`.
+
+**Idle RSS, 104.52 MiB against 80.** The app's private physical footprint is
+30.8 MiB, under the budget; the `ps` number is dominated by resident shared
+framework pages that the macOS webview shell maps, and app-side work cannot
+remove those - a budget stated on `ps` RSS can only be met by restating it
+(footprint) or by leaving the OS webview, which FR-138 forbids. The app-side
+work that does exist is the idle poll: with 0 torrents the worker still runs
+`session-get` + `torrent-get` every 2 s (7 + 6 requests in the 15 s idle run).
+Pause the pair while the window is idle/hidden and there is nothing to sync.
+The 18.0 MiB default malloc zone at idle is row-independent; the next step is
+`vmmap`/`heap` on an idle process to pin it before removing anything - it is
+not the list, the cache, or a thread.
+
+**Loaded RSS, 152.61 MiB against 150 (2.61 MiB over; an earlier identical run
+measured 154.95).** Per row the app spends ~25 KiB of `ps` RSS on 1,092.7 B
+of payload; the data cannot explain the multiplier, clone churn can, and the
+named removals are exactly that churn:
+1. `session.rs` keeps a full `HashMap<TorrentId, TorrentRow>` clone of every
+   row in the worker (`poll_loop`, the `known` map) whose only consumer
+   (`notify_completions`, decision 8 / FR-039) reads whether the previous
+   state was complete. A set of incomplete ids (or the previous snapshot's
+   bits) is all it needs; that removes one full copy of the list.
+2. `state.rs::visible_rows` clones every surviving row into a fresh `Vec` on
+   every call, and it is called per poll per render path: `visible()` (the
+   table's memo), `footer_totals()`, `ui/torrents.rs`'s totals block. Give
+   the table a borrowed window (`row_window` already exists) sorted by
+   indices, and stop `sort_rows` allocating a lowercased `String` per
+   comparison. This removes thousands of row clones per 2 s poll.
+3. `state.rs::apply_snapshot` clones the whole previous `Vec` for delta
+   snapshots and every row for full ones, on top of the two copies above;
+   move owned rows across the channel instead of cloning rows that are about
+   to be dropped.
+Given a 2.6-5 MiB miss, (1) alone is the right order of magnitude; none of
+the three adds a thread or retains a payload.
+
+The binary (4.79 MiB against 25), the snapshot frame (6.998 ms against 16),
+and the no-pieces/no-peers rule pass with headroom. Reproduce everything with
+`bash scripts/measure_budgets.sh` (opens two real windows for ~15 s each,
+about a minute end to end; exit code 1 while the three misses stand).
+
+## 2026-10-16 - File and folder dialogs call `rfd` directly (T099; FR-128)
+
+`research.md` R4 and `plan.md` hold `rfd` 0.17.2 as a fallback, to be added
+directly only "if the Dioxus desktop API proves insufficient" and recorded
+here; `docs/desktop.md` §File dialogs says the same. Dioxus desktop 0.7.10
+does link rfd, but only for the webview's own `<input type="file">` protocol
+(`dioxus-desktop`'s `src/protocol.rs` and `src/file_upload.rs`) - it re-exports
+no dialog API - so `src/platform/files.rs` calls `rfd::FileDialog` directly
+for the three panels the product needs: the multi-select `.torrent` open, the
+single `.torrent` open, and the watch folder's directory pick. Those are
+exactly the panels `docs/desktop.md` §File dialogs names.
+
+`Cargo.toml` declares `rfd = { version = "0.17.2", default-features = false,
+features = ["xdg-portal"] }`. The choice that matters is the Linux backend:
+dialogs run through the XDG desktop portal, which is also what
+`docs/platform-parity.md` records, rather than through rfd's GTK feature.
+macOS and Windows use the native panels either way. Dropping the defaults also
+leaves rfd's optional `wayland` window-identifier feature out of the build;
+nothing in the application sets a dialog parent today, so that only removes
+the wayland-client dependency.

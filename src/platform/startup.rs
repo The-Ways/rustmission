@@ -19,40 +19,63 @@ pub fn supported() -> bool {
 /// The application name registered with the operating system.
 pub const APP_NAME: &str = "rustmission";
 
-/// Build the launcher for the current executable.
-fn launcher() -> Result<auto_launch::AutoLaunch, String> {
+/// The argument that starts the application with its window hidden (FR-124).
+///
+/// `src/main.rs` parses it and builds the window invisible; the tray is what
+/// the user reopens the window with.
+pub const BACKGROUND_ARG: &str = "--background";
+
+/// The arguments the login item launches the binary with, by mode (FR-124).
+///
+/// `open` passes none, so the login item behaves like a normal launch.
+/// `background` passes [`BACKGROUND_ARG`], so the window starts hidden with
+/// the tray present. `disabled` never has an entry to pass them to.
+pub fn launch_args(mode: SystemStartup) -> &'static [&'static str] {
+    match mode {
+        SystemStartup::Background => &[BACKGROUND_ARG],
+        SystemStartup::Open | SystemStartup::Disabled => &[],
+    }
+}
+
+/// Build the launcher for the current executable, with `mode`'s arguments.
+fn launcher(mode: SystemStartup) -> Result<auto_launch::AutoLaunch, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("Could not find the application path: {error}"))?;
     let path = executable.to_string_lossy().to_string();
     auto_launch::AutoLaunchBuilder::new()
         .set_app_name(APP_NAME)
         .set_app_path(&path)
+        .set_args(launch_args(mode))
         .build()
         .map_err(|error| format!("Could not prepare the startup entry: {error}"))
 }
 
 /// Apply the saved startup preference.
+///
+/// The two enabled modes differ only in their arguments, so the entry is
+/// re-asserted on every launch: `auto_launch` cannot read a stored entry's
+/// arguments back, and rewriting it is what keeps a switch from `open` to
+/// `background` (or back) from leaving the previous mode in place. Disabling
+/// only touches the entry when one is actually enabled.
 pub fn apply(mode: SystemStartup) -> Result<(), String> {
     if !supported() {
         return Ok(());
     }
-    let launcher = launcher()?;
-    let wanted = !matches!(mode, SystemStartup::Disabled);
-    let enabled = launcher
-        .is_enabled()
-        .map_err(|error| format!("Could not read the startup setting: {error}"))?;
-    if wanted == enabled {
-        return Ok(());
-    }
-    if wanted {
-        launcher
-            .enable()
-            .map_err(|error| format!("Could not enable startup: {error}"))
-    } else {
-        launcher
+    let launcher = launcher(mode)?;
+    if matches!(mode, SystemStartup::Disabled) {
+        let enabled = launcher
+            .is_enabled()
+            .map_err(|error| format!("Could not read the startup setting: {error}"))?;
+        if !enabled {
+            return Ok(());
+        }
+        return launcher
             .disable()
-            .map_err(|error| format!("Could not disable startup: {error}"))
+            .map_err(|error| format!("Could not disable startup: {error}"));
     }
+    launcher
+        .enable()
+        .map_err(|error| format!("Could not enable startup: {error}"))
 }
 
 /// True when the application is currently registered to start with the system.
@@ -60,7 +83,7 @@ pub fn is_enabled() -> bool {
     if !supported() {
         return false;
     }
-    launcher()
+    launcher(SystemStartup::Disabled)
         .and_then(|launcher| {
             launcher
                 .is_enabled()
@@ -165,5 +188,26 @@ pub mod watch {
             uploaded.retain(|path, _| live.contains(path));
             thread::sleep(POLL_INTERVAL);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_background_mode_passes_an_argument() {
+        assert_eq!(
+            launch_args(SystemStartup::Background),
+            &[BACKGROUND_ARG][..]
+        );
+        assert_eq!(BACKGROUND_ARG, "--background");
+        assert!(launch_args(SystemStartup::Open).is_empty());
+        assert!(launch_args(SystemStartup::Disabled).is_empty());
+    }
+
+    #[test]
+    fn linux_is_the_only_target_without_the_control() {
+        assert_eq!(supported(), !cfg!(target_os = "linux"));
     }
 }

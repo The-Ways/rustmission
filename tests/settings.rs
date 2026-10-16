@@ -387,17 +387,10 @@ fn profiles_can_be_created_renamed_reordered_and_removed() {
     assert!(!rustmission::state::reorder_profile(&mut settings, 5, 0));
 
     // Removal reports what it dropped.
-    let removed =
-        rustmission::state::remove_profile(&mut settings, &first_id, &MemorySecretStore::default())
-            .expect("removed");
+    let removed = rustmission::state::remove_profile(&mut settings, &first_id).expect("removed");
     assert_eq!(removed.id, first_id);
     assert_eq!(settings.servers.len(), 1);
-    assert!(rustmission::state::remove_profile(
-        &mut settings,
-        &first_id,
-        &MemorySecretStore::default()
-    )
-    .is_none());
+    assert!(rustmission::state::remove_profile(&mut settings, &first_id).is_none());
 }
 
 #[test]
@@ -475,7 +468,7 @@ fn last_used_is_recorded_and_drives_the_latest_startup_preference() {
 }
 
 #[test]
-fn removing_the_active_profile_forgets_its_password_and_certificate() {
+fn removing_the_active_profile_forgets_its_certificate_and_pem() {
     let mut settings = Settings::default();
     let mut victim = profile("victim");
     victim.is_default = true;
@@ -492,18 +485,32 @@ fn removing_the_active_profile_forgets_its_password_and_certificate() {
         self_signed: true,
     });
 
-    let secrets = MemorySecretStore::default();
-    secrets.set(&id, "hunter2").expect("set");
-    assert_eq!(secrets.get(&id), Some("hunter2".to_string()));
+    // The PEM the profile pointed at exists before the removal and is gone
+    // after it. No real trust decision can carry this fingerprint (the
+    // fingerprint is always 64 hex characters), so the file cannot collide
+    // with one the application wrote.
+    let pem = rustmission::persist::settings::certs_dir().join("aa:bb:cc.pem");
+    std::fs::create_dir_all(pem.parent().expect("the PEM has a parent"))
+        .expect("the certificate directory can be made");
+    std::fs::write(&pem, "test certificate").expect("the PEM can be written");
 
-    rustmission::state::remove_profile(&mut settings, &id, &secrets).expect("removed");
+    // The keychain item is no longer this layer's to delete: the interface
+    // sends `Command::ForgetStoredPassword` and the worker, which owns the
+    // keychain, deletes the entry. That half is covered by
+    // `session::tests::forgetting_a_password_deletes_the_worker_keychain_entry`.
+    rustmission::state::remove_profile(&mut settings, &id).expect("removed");
     assert!(settings.servers.is_empty());
-    assert_eq!(secrets.get(&id), None, "the stored password is deleted");
+    assert!(!pem.exists(), "the trusted PEM is deleted with its profile");
     assert!(
         settings.certificates.is_empty(),
         "the trusted-certificate reference is deleted"
     );
     assert!(settings.default_server().is_none());
+
+    // A PEM that is already gone is not an error: a removal succeeds either
+    // way.
+    rustmission::persist::settings::delete_certificate_file("settings-test-missing")
+        .expect("a missing PEM is not an error");
 }
 
 #[test]

@@ -47,6 +47,28 @@ pub fn certs_dir() -> PathBuf {
     config_dir().join("certs")
 }
 
+/// Read a trusted certificate's PEM, so a client can merge it as an
+/// additional root (FR-018).
+///
+/// The message names the fingerprint because the connect failure shows it
+/// unchanged when the PEM cannot be read.
+pub fn read_certificate_pem(fingerprint: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(certs_dir().join(format!("{fingerprint}.pem")))
+        .map_err(|_| format!("The trusted certificate {fingerprint} could not be read."))
+}
+
+/// Delete a trusted certificate's PEM file (FR-011).
+///
+/// A file that is already gone is not an error: only the document's reference
+/// has to disappear with the profile.
+pub fn delete_certificate_file(fingerprint: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(certs_dir().join(format!("{fingerprint}.pem"))) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// The release log directory.
 pub fn log_dir() -> PathBuf {
     config_dir().join("logs")
