@@ -12,6 +12,8 @@
 
 rustmission is a desktop remote control for a Transmission daemon. A user points it at one or more Transmission RPC endpoints (a NAS, a seedbox, a VPS, or localhost), then adds, monitors, and manages torrents from a single dense window.
 
+In this specification a *server* and a *connection profile* are the same entity: "server" is used where the interface labels it (the Servers settings section, the Servers menu), and "profile" is used where the stored record is meant. Requirements that name one and requirements that name the other describe the same object.
+
 The product exists because the reference implementation ships a full browser engine and pulls heavy per-torrent data on every refresh. rustmission must match that product's user-visible Transmission behavior while staying measurably lighter, and it must improve credential safety by keeping passwords out of the settings document.
 
 Scope boundaries are strict: Transmission is the only supported daemon, there is no client picker, and there is no built-in torrent engine. Everything in this specification is behavioral; the authoritative detail for protocol mapping and screen content lives in `docs/transmission.md`, `docs/ui.md`, `docs/settings.md`, `docs/desktop.md`, `docs/architecture.md`, `docs/milestones.md`, and `docs/acceptance.md`.
@@ -246,12 +248,12 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-021**: The system MUST perform a full list refresh on connect and thereafter refresh only recently changed torrents, with periodic full reconciliations.
 - **FR-022**: The system MUST perform a full reconciliation at least every 30 seconds so torrents removed by another client disappear.
 - **FR-023**: The system MUST keep at most one list refresh in flight and MUST skip a scheduled refresh rather than queueing overlapping ones.
-- **FR-024**: The system MUST use a compact field set for routine list refreshes and MUST NOT request file lists, file statistics, peer lists, piece maps, priorities, or wanted flags in them.
+- **FR-024**: The system MUST use the fixed compact field set enumerated in `contracts/transmission-rpc.md` (see `docs/DECISIONS.md` §4 for its field count) for routine list refreshes and MUST NOT request file lists, file statistics, peer lists, piece maps, priorities, or wanted flags in them.
 - **FR-025**: The system MUST request heavyweight data (file lists, peers, pieces, availability) only when a details view or an enabled column needs it.
 - **FR-026**: The system MUST request availability data only for the currently visible rows and only when the availability column is enabled.
 - **FR-027**: The system MUST remove a torrent from the list immediately after the user's own removal succeeds, without waiting for a reconciliation.
 - **FR-028**: The system MUST show a "Connection lost" banner when a refresh fails for a reason other than a stale connection, MUST retain the last known rows, MUST retry on the same interval, and MUST clear the banner on the next success.
-- **FR-029**: The system MUST indicate slow synchronization in the status area when a refresh takes unusually long, without blocking the interface.
+- **FR-029**: The system MUST indicate synchronization in progress in the status area while a list refresh is outstanding, without blocking the interface.
 - **FR-030**: The system MUST map daemon torrent states to user-facing statuses — Verifying, Queued to Verify, Queued, Seeding, Downloading, Error, Stopped, Completed, Unknown — using the documented precedence, where Queued to Verify takes precedence over Queued.
 - **FR-031**: The system MUST use verification progress rather than overall progress as the displayed percentage while a torrent is verifying.
 - **FR-032**: The system MUST derive the sidebar buckets All, Downloading, Finished, Seeding, Stopped, and Failed from the documented predicates, and MUST allow a torrent to appear in Failed and another bucket at the same time.
@@ -265,7 +267,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 
 **Torrent table and navigation**
 
-- **FR-040**: The system MUST render only the rows intersecting the viewport plus a small overscan, regardless of how many torrents exist.
+- **FR-040**: The system MUST render only the rows intersecting the viewport plus a fixed overscan of 8 rows, regardless of how many torrents exist.
 - **FR-041**: The system MUST offer the documented column set with the documented default visibility and sort behavior, and MUST let the user enable, disable, and reorder columns per server.
 - **FR-042**: The system MUST allow column widths to be resized and MUST offer the documented width behaviors (static, overflow, relative) that determine how widths respond to window size.
 - **FR-043**: The system MUST persist per-server column order, visibility, widths, and sort key and direction.
@@ -273,17 +275,17 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-045**: The system MUST support the documented selection model: single click selects one row, modifier-click toggles a row, shift-click selects an inclusive range, select-all selects the filtered set, and arrow keys move or extend the selection while scrolling the target row into view.
 - **FR-046**: The system MUST keep selected torrents selected across refreshes while they still exist and MUST drop selection for torrents that disappear.
 - **FR-047**: The system MUST apply search, status, label, and tracker filtering in the application layer rather than in the rendered document.
-- **FR-048**: The system MUST provide fuzzy name search plus case-insensitive info-hash substring matching, combined as a union, with a short input debounce.
+- **FR-048**: The system MUST provide fuzzy name search plus case-insensitive info-hash substring matching, combined as a union, debounced 150 ms after typing stops.
 - **FR-049**: The system MUST apply actions to the whole selection even when a filter hides some selected torrents.
 - **FR-050**: The system MUST provide status, label, and tracker filters in a sidebar with live counts, offering labels only when the daemon reports at least one, and matching a tracker filter when any announce URL on a torrent contains the selected host.
 - **FR-051**: The system MUST provide a "No label" filter that matches torrents with an empty label.
 - **FR-052**: The system MUST clear the current torrent selection when the user changes the status, label, or tracker filter.
 - **FR-053**: The system MUST allow the sidebar to be collapsed and MUST remember that state; in collapsed mode the label and tracker lists MUST remain reachable.
 - **FR-054**: The system MUST open a torrent's details on double-click and MUST provide the documented context menu with its shortcuts.
-- **FR-055**: The system MUST provide an application menu covering the documented application, File, Edit, Actions, View, Servers, Window, and Help menus, using a native menu bar or an equivalent in-window bar with the same items and global shortcuts.
+- **FR-055**: The system MUST provide an application menu covering the documented application, File, Edit, Actions, View, Servers, Window, and Help menus through the operating system's native menu bar, with the macOS application menu carrying Quit and the File menu carrying Exit on Windows and Linux, and the same items and global shortcuts on every platform.
 - **FR-056**: The system MUST provide the documented keyboard shortcuts for details, start, pause, verify, label, delete, delete-with-data, add, add-advanced, paste, paste-advanced, search, settings, select-all, server switching, and full screen.
 - **FR-057**: The system MUST disable action menus and show "No actions available" while disconnected.
-- **FR-058**: The system MUST show in-app notices for errors and successes, stacked, dismissible by click and dismissed automatically after a short delay.
+- **FR-058**: The system MUST show in-app notices for errors and successes, stacked, dismissible by click and dismissed automatically after 6 seconds.
 - **FR-059**: The system MUST present the documented torrent-page layout — sidebar, action header, table, docked details panel, status footer — and MUST show an empty table with zeroed counts when connected to a daemon with no torrents.
 
 **Actions and mutations**
@@ -333,7 +335,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-096**: The system MUST resolve a tracker's identity by its announce URL before editing or removing it and MUST report a clear error when the tracker is not found.
 - **FR-097**: The system MUST show a loading indicator on the first load of the Files, Peers, and Trackers views and an inline error message when the request fails.
 - **FR-098**: The system MUST show "Select a torrent to view its details." when the torrent whose details are open disappears.
-- **FR-099**: The system MUST let the user copy a field value from the Info view to the clipboard.
+- **FR-099**: The system MUST offer a per-row copy control on the copyable Info rows that writes that row's full value to the clipboard.
 
 **Settings and persistence**
 
@@ -341,7 +343,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-101**: The system MUST merge stored settings with defaults on load, taking the default for missing keys, ignoring unknown keys, and keeping window bounds in the same document.
 - **FR-102**: When the settings document is corrupt, the system MUST preserve it as a backup, start from defaults, and notify the user once.
 - **FR-103**: The system MUST persist every documented setting: startup behavior, system startup, refresh interval, close-to-tray, debug mode, source-file auto-removal, always-prompt upload options, deletion confirmation, watch folder, magnet-protocol registration, automatic updates, and interface preferences for resize mode, notifications, display size, compact rows, clean names, fixed header, theme, collapsed sidebar, speed unit, details height, and details view.
-- **FR-104**: The system MUST apply settings changes immediately, with a short debounce for text entry, and MUST NOT require a separate save action.
+- **FR-104**: The system MUST apply settings changes immediately, with a 200 ms debounce for text entry, and MUST NOT require a separate save action.
 - **FR-105**: The system MUST present settings as an overlay over the current screen with General, Connection, Layout, Servers, Advanced, and About sections and a control that returns to the previous screen.
 - **FR-106**: The system MUST present the Connection section for the active profile or a new unsaved profile, with the same fields as the welcome form and no client-type picker.
 - **FR-107**: The system MUST present the Layout section as a reorderable list of columns with enable toggles and MUST explain that a server is required when none is connected.
@@ -423,7 +425,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **SC-009**: The repository contains no copied source, markup, styles, or artwork from the reference implementation.
 - **SC-010**: A magnet link opened from the operating system adds a torrent in the running app, and a second launch forwards its argument and exits.
 - **SC-011**: A user can narrow a large list to a specific torrent by typing part of its name or its info hash, with results appearing within a quarter second of typing stopping.
-- **SC-012**: The same functional checks pass on macOS, Windows, and Linux, except for the documented Linux exceptions (system startup, magnet registration, autostart) and update behavior, which only notifies.
+- **SC-012**: The same functional checks pass on macOS, Windows, and Linux, except for the documented Linux exceptions (login launch and magnet registration) and update behavior, which only notifies.
 
 ## Assumptions
 

@@ -612,3 +612,12 @@ macOS and Windows use the native panels either way. Dropping the defaults also
 leaves rfd's optional `wayland` window-identifier feature out of the build;
 nothing in the application sets a dialog parent today, so that only removes
 the wayland-client dependency.
+
+## 2026-10-17 - Mock RPC server: `wiremock` over `httpmock` (T022; FR-004, FR-019)
+
+`plan.md` carried "wiremock 0.6.5 or httpmock 0.8.3" as an unresolved
+dev-dependency. `Cargo.toml` declares `wiremock = "0.6.5"` and
+`tests/rpc_client.rs`, `tests/update_check.rs`, and `tests/tls.rs` use its
+`MockServer`/`Mock`/`ResponseTemplate` API for the 409 replay, error-mapping,
+action-body, add/duplicate, update-check, and TLS cases. No `httpmock`
+dependency is present.
