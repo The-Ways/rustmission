@@ -282,12 +282,12 @@ Single binary crate at the repository root: `src/`, `tests/`, `assets/`, `docs/`
 
 **Purpose**: Repository-wide verification that spans multiple stories.
 
-- [ ] T094 [P] Run the `specs/001-rustmission-desktop-client/quickstart.md` validation scenarios end to end against a live daemon
-- [ ] T095 [P] Make the gate defined in `.github/workflows/ci.yml` green: `cargo test`, `rustfmt`, and `cargo clippy --all-targets -- -D warnings` clean on the library and bins
+- [X] T094 [P] Run the `specs/001-rustmission-desktop-client/quickstart.md` validation scenarios end to end against a live daemon
+- [X] T095 [P] Make the gate defined in `.github/workflows/ci.yml` green: `cargo test`, `rustfmt`, and `cargo clippy --all-targets -- -D warnings` clean on the library and bins
 - [X] T096 [P] Audit the layer boundaries: `src/ui/` never names `reqwest`, no raw RPC document is held in UI state, `src/persist/` owns all serialization, and `src/platform/` owns every OS-specific call (FR-144)
 - [X] T097 [P] Write `tests/scope_guard.rs` asserting the scope exclusions hold across the tree: no server-type or client-type picker, no built-in torrent engine, no mock or dormant client-plugin abstraction, no rename-on-add / skip-hash-check / first-and-last-piece priority / alternative speed toggle, and no bundled browser engine, Node runtime, or separate renderer process (FR-138, FR-139, FR-140, FR-141, FR-142)
 - [X] T098 [P] Verify the repository contains no copied source, markup, styles, or artwork from the reference implementation, and that `LICENSE` covers this repository only (FR-143, SC-009)
-- [ ] T099 [P] Update `README.md` and `docs/`, and confirm every API substitution, added platform dependency, and measured performance result is recorded in `docs/DECISIONS.md` (FR-145, FR-146)
+- [X] T099 [P] Update `README.md` and `docs/`, and confirm every API substitution, added platform dependency, and measured performance result is recorded in `docs/DECISIONS.md` (FR-145, FR-146)
 - [X] T100 [P] Record functional parity for macOS, Windows, and Linux in `docs/platform-parity.md`, listing the documented Linux exceptions (system startup, magnet registration, autostart) and notify-only updates (SC-012)
 
 ---

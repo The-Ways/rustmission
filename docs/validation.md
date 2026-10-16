@@ -55,11 +55,22 @@ mock. The equivalent human procedure is the §4 walk against a live daemon.
 | --- | --- |
 | `cargo fetch` | exit 0 |
 | `cargo build` | exit 0 |
-| `cargo test --all-targets` | exit 0 — **164 passed, 0 failed** (lib 22, main 6, add_parse 18, budgets 1, format 11, row_window 5, rpc_client 37, scope_guard 7, settings 26, tls 7, transmission_map 15, update_check 9) |
+| `cargo test --all-targets` | exit 0 — **166 passed, 0 failed** (lib 23, main 6, add_parse 18, budgets 1, format 11, row_window 5, rpc_client 38, scope_guard 7, settings 26, tls 7, transmission_map 15, update_check 9) |
 | `cargo clippy --all-targets -- -D warnings` | exit 0 |
 | `cargo fmt --all -- --check` | exit 0 |
 | `bash scripts/measure_budgets.sh` | exit 1 — three budget misses (M0 idle RSS, M8 RSS, payload; see tables and Findings) |
 | `python3 scripts/mock_daemon.py --torrents 2000 --check-only` | `{"torrents":2000,"bytes":2185443,"fields":null,"forbidden_keys":[]}` |
+
+**Note N0 — the TLS test server was made blocking so the gate is reliable.**
+`tests/tls.rs`'s `TlsTestServer` binds a non-blocking listener, and macOS hands
+the accepted socket back in the same non-blocking mode. Under load the server's
+handshake could then reach for a byte that had not arrived, fail with
+`WouldBlock`, and drop the connection mid-handshake, so
+`a_tls_failure_raises_the_prompt_without_connecting` intermittently saw
+`fetch_peer_certificate` fail with "unexpected end of file" and timed out after
+20 s (reproduced about 1 run in 5 of `cargo test --all-targets` before the fix).
+`serve_connection` now calls `set_nonblocking(false)` before any I/O; 40
+consecutive full-suite runs pass.
 
 ## M0 — App shell
 
@@ -69,7 +80,7 @@ mock. The equivalent human procedure is the §4 walk against a live daemon.
 | `dx serve` opens a window titled rustmission | MANUAL | `dx` is not installed (quickstart §1 says so); installing `dx ^0.7` and opening the dev window on an interactive host is the step. Title logic is unit-covered (`app::tests::title_names_the_profile_only_while_connected`). |
 | Quit and relaunch: theme and window size match | VALIDATED | Probe round-trip: `Theme::Dark` and 1280×800 survive save→reload (`theme=Dark window=1280x800`); `tests/settings.rs::per_server_column_layout_and_window_bounds_survive_a_restart`. Residual: the relaunched window's on-screen geometry was not observed (Findings). |
 | Delete `settings.json` and relaunch: defaults in effect (`refresh_rate_ms` 2000, clean names on, close to tray on) | VALIDATED | Probe `m0.missing-document-defaults`: `refresh_rate_ms=2000 clean_names=true close_to_tray=true`; `tests/settings.rs::missing_document_yields_defaults`. Same relaunch residual. |
-| Activity Monitor idle RSS under 80 MB — record the number | MISS | Fresh `measure_budgets.sh` runs: 109,330,432 B = **104.27 MiB** (run 1) and 109,395,968 B = **104.33 MiB** (run 2), both over 80. `docs/DECISIONS.md` records 104.52 MiB. See F2. |
+| Activity Monitor idle RSS under 80 MB — record the number | MISS | Fresh `measure_budgets.sh` runs: 109,330,432 B = **104.27 MiB** (run 1) and 109,395,968 B = **104.33 MiB** (run 2), both over 80. `docs/DECISIONS.md` records 104.52 MiB. See F1. |
 | `docs/DECISIONS.md` exists with a heading and no entries yet | VALIDATED | The file exists with the `# Decisions` heading and the required format. It now carries the recorded entries through 2026-10-16 (FR-145); the "no entries yet" wording describes M0's point in the schedule, not the finished feature. |
 
 ## M1 — RPC and connect
@@ -127,7 +138,7 @@ UI rows, 50-row fixture:
 | Duplicate reply surfaces the duplicate sentence and sends no `torrent-set` | VALIDATED | `tests/rpc_client.rs::a_duplicate_add_never_triggers_a_follow_up`, `a_duplicate_torrent_result_stays_visible_to_the_caller`; the sentence is raised as `AddOutcome::Duplicate` in `src/app.rs`. The toast on screen was not observed (Findings). |
 | Unchecked files → indexes in `files-unwanted` | VALIDATED | `tests/add_parse.rs::unchecked_files_map_to_their_indexes`. |
 | Peer limit and speed limits in the follow-up `torrent-set`, not in `torrent-add` | VALIDATED | `tests/add_parse.rs::the_follow_up_carries_both_sequential_spellings_and_both_limit_pairs`, `optional_arguments_are_only_present_when_they_were_set`; `tests/rpc_client.rs::an_add_with_options_sends_the_follow_up_set_second`. |
-| `auto_remove_torrents` deletes the source `.torrent` after success, leaves it after failure | MANUAL | Failure leg observed live: the source stayed (`SOURCE_STILL_THERE=yes`). Success leg **not exercisable with the mock** — its `torrent-add` reply carries no `torrent-added` id, so the app reports `MissingId` and never reaches the delete branch (`src/app.rs`, `Event::AddFinished`); no unit test covers it. See F5. |
+| `auto_remove_torrents` deletes the source `.torrent` after success, leaves it after failure | MANUAL | Failure leg observed live: the source stayed (`SOURCE_STILL_THERE=yes`). Success leg **not exercisable with the mock** — its `torrent-add` reply carries no `torrent-added` id, so the app reports `MissingId` and never reaches the delete branch (`src/app.rs`, `Event::AddFinished`); no unit test covers it. See F4. |
 | Advanced modifier held opens the dialog with the always-prompt setting off | VALIDATED | Probe `m4.advanced-modifier-opens-dialog` (`always_prompt=false plain_dialog=false advanced_dialog=true alt_is_advanced=true`) over `state::add_plan` + `state::advanced_modifier`. The physical Alt-held drop was not performed (Findings). |
 | Clipboard holding non-torrent text → warning toast, no RPC | VALIDATED | `tests/add_parse.rs::pasted_text_is_classified_before_any_rpc` (and the same-named mapping test): non-torrent text is classified before any request. The toast on screen was not observed (Findings). |
 
@@ -150,7 +161,7 @@ UI rows, 50-row fixture:
 | Watch folder uploads a newly created stable `.torrent` exactly once | VALIDATED-VIA-MOCK | App run against the mock: `WATCH_FOLDER_ADD=yes`, `TORRENT_ADDS_AFTER_WATCH=1` (still 1 after a further 3 s), `SOURCE_STILL_THERE=yes`; one `torrent-add` in the daemon transcript. Stability rule per `docs/DECISIONS.md` (100 ms poll, 400 ms settled). |
 | Label hue override survives restart | VALIDATED | `tests/settings.rs::per_server_column_layout_and_window_bounds_survive_a_restart` — `label_colors["movies"] == 210` after reload; the fully-customised round-trip covers it too. |
 | Column reorder changes the header order | VALIDATED | `ui::settings::layout::tests::shift_swaps_neighbours_and_stops_at_the_ends`, `relocate_places_the_dragged_column_in_the_target_slot`; `tests/settings.rs::column_layout_and_widths_persist_per_server`. Residual: the header was not visually inspected (Findings). |
-| Corrupt `settings.json` → `settings.json.bak`, defaults load, one toast | MISS | Backup + defaults validated: `tests/settings.rs::corrupt_document_is_preserved_as_backup_and_replaced_by_defaults`; probe `m6.corrupt-backup-and-defaults` (`reset_from_corrupt=true refresh=2000 backup="{ this is not json"`). The toast is never raised — nothing reads `reset_from_corrupt`. See F1. |
+| Corrupt `settings.json` → `settings.json.bak`, defaults load, one toast | VALIDATED | Backup + defaults validated: `tests/settings.rs::corrupt_document_is_preserved_as_backup_and_replaced_by_defaults`; probe `m6.corrupt-backup-and-defaults` (`reset_from_corrupt=true refresh=2000 backup="{ this is not json"`). The one-time toast is raised from `LoadOutcome::reset_from_corrupt`: `src/main.rs` wraps `app::reset_notice()` in `StartupNotice`, `src/app.rs` raises it on the root component's first render, and `app::tests::a_reset_notice_warns_and_names_the_backup` pins the wording. Residual: the toast was not visually observed on screen (Findings, residual list). |
 
 ## M7 — Desktop integration
 
@@ -170,7 +181,7 @@ misses stand); the verdict per row is identical to the record in
 
 | Check | Status | Evidence |
 | --- | --- | --- |
-| RSS under 150 MB | MISS | Run 1: 162,562,048 B = **155.03 MiB**; run 2: 164,528,128 B = **156.91 MiB**; DECISIONS records 152.61 MiB. See F3. (Idle RSS is M0's row, also missed.) |
+| RSS under 150 MB | MISS | Run 1: 162,562,048 B = **155.03 MiB**; run 2: 164,528,128 B = **156.91 MiB**; DECISIONS records 152.61 MiB. See F2. (Idle RSS is M0's row, also missed.) |
 | Applying a snapshot does not stall the UI long enough to drop a frame | VALIDATED | `tests/budgets.rs::snapshot_application_stays_within_the_frame_budget` under release: apply + visible 6.992 ms (run 1) / 7.195 ms (run 2) median against the 16 ms assert. Caveat (documented in DECISIONS): dropped frames themselves are not instrumented; the frame budget is the proxy. |
 | `docs/DECISIONS.md` records RSS, stripped binary size, first-paint time, list-apply time, and the machine | VALIDATED | DECISIONS §2026-10-16 (T091/T093): RSS rows, binary 5,019,696 B (4.79 MiB, fresh `stat` agrees), snapshot/list-apply medians, machine (macOS 26.5.2/25F84, M3 Max, Mac15,10). First-paint is recorded as two labelled PROXY rows with the reason (no paint timestamp exists); the entry says so itself and calls neither a FR-134 verdict. |
 
@@ -189,7 +200,7 @@ installed and no live daemon is available on this machine.
 | 6 | Add a `.torrent` and a magnet via drag-and-drop, file dialog, clipboard, OS magnet protocol | MANUAL | Parsing/plumbing covered (`tests/add_parse.rs`, handoff run); the four interactive entry points, and macOS OS delivery in particular (bundle declaration — see DECISIONS §T090), were not exercised. |
 | 7 | Open details and edit files, peers, and trackers | MANUAL | Request shapes covered (M5); the panels were not clicked. |
 | 8 | Change every setting, quit, relaunch, confirm settings and bounds | MANUAL | Round-trip covered by `tests/settings.rs`; the relaunch observation was not. |
-| 9 | With 2,000 torrents, confirm the budgets hold | **MISS** | `bash scripts/measure_budgets.sh` exits 1: payload 2.19 MB > 2 MB, loaded RSS 155–157 MiB > 150 (idle already over at M0). See F2–F4. |
+| 9 | With 2,000 torrents, confirm the budgets hold | **MISS** | `bash scripts/measure_budgets.sh` exits 1: payload 2.19 MB > 2 MB, loaded RSS 155–157 MiB > 150 (idle already over at M0). See F1–F3. |
 | 10 | Repeat the functional checks on Windows and Linux, expecting only the documented exceptions | MANUAL | No Windows or Linux host in this pass; exceptions are recorded in `docs/platform-parity.md`. |
 
 ## Findings
@@ -197,25 +208,12 @@ installed and no live daemon is available on this machine.
 Misses were not fixed (T094 records only). Rule from the quickstart applies:
 each miss is a bug against the named document, not a new feature.
 
-**F1 — Corrupt-settings toast is never raised (M6 row: MISS).**
-`docs/settings.md` (line 5) requires: "Corrupt JSON: move the file to
-`settings.json.bak` and start from defaults, then toast once that settings were
-reset." The first half works (probe `m6.corrupt-backup-and-defaults`: exact
-backup bytes, defaults with `refresh_rate_ms=2000`; test
-`corrupt_document_is_preserved_as_backup_and_replaced_by_defaults`). The toast
-half has no implementation:
+The corrupt-settings toast (M6) is not a finding: `LoadOutcome::reset_from_corrupt`
+is read by `src/main.rs`, which carries `app::reset_notice()` through
+`StartupNotice` to the root component, so the one-time notice is raised; that
+row is VALIDATED with the on-screen rendering left as a residual.
 
-```bash
-grep -rn reset_from_corrupt src/ tests/
-# src/persist/settings.rs: field definition and assignments only
-# tests/settings.rs: assertions only — no consumer anywhere in src/
-```
-
-`LoadOutcome::reset_from_corrupt` is set but read by no caller, so no notice
-can be raised once per reset. Repro: write `{ not json` to `settings.json`,
-start the app, observe the window (no toast).
-
-**F2 — Idle RSS misses the 80 MB budget (M0 row: MISS).**
+**F1 — Idle RSS misses the 80 MB budget (M0 row: MISS).**
 `bash scripts/measure_budgets.sh`, row `idle RSS, connected, 0 torrents`:
 109,330,432 B (104.27 MiB) and 109,395,968 B (104.33 MiB) across two fresh
 runs; DECISIONS records 104.52 MiB. The same entry notes the app's private
@@ -223,13 +221,13 @@ physical footprint is 30.8 MiB and the `ps` number is dominated by the macOS
 webview's shared framework pages, with the idle poll named as the app-side work
 to remove.
 
-**F3 — Loaded RSS misses the 150 MB budget (M8 row: MISS).**
+**F2 — Loaded RSS misses the 150 MB budget (M8 row: MISS).**
 Same command, row `RSS, 2,000 torrents, details closed`: 162,562,048 B
 (155.03 MiB) and 164,528,128 B (156.91 MiB); DECISIONS records 152.61 MiB and
 names the clone-churn removals (worker `known` map, `visible_rows`, delta
 cloning).
 
-**F4 — Payload misses the 2 MiB budget (fails walk item 9; no dedicated M8
+**F3 — Payload misses the 2 MiB budget (fails walk item 9; no dedicated M8
 table row).**
 
 ```bash
@@ -241,7 +239,7 @@ python3 scripts/mock_daemon.py --torrents 2000 --check-only
 same size. The payload carries no `pieces`/`peers` keys (PASS on that rule).
 DECISIONS records the per-field remedy (poll the union of enabled columns).
 
-**F5 — `auto_remove_torrents` success path is not exercisable with the mock
+**F4 — `auto_remove_torrents` success path is not exercisable with the mock
 (M4 row: MANUAL, not proven).**
 `src/app.rs`'s `Event::AddFinished` deletes `source_path` only for
 `AddOutcome::Added` while the setting is on. `scripts/mock_daemon.py` answers
@@ -263,7 +261,8 @@ the tables above:
   literal DOM node count on a 2,000-row fixture.
 - M3 delete-confirm modal (present only for remove-with-data with the setting
   on); M4 duplicate/clipboard toasts on screen; a physical Alt-held drop/dialog.
-- M6: settings controls actually handled; column header visually reordered.
+- M6: settings controls actually handled; column header visually reordered; the
+  corrupt-settings toast rendered on screen.
 - M7: close-to-tray hide and Quit; clicking Trust in the certificate modal and
   the real retried connect against a self-signed daemon.
 - Walk items 1–8 and 10 (live daemon, drag-and-drop, file dialog, OS magnet
@@ -286,18 +285,17 @@ M0–M8 tables, 55 rows:
 
 | Status | M0 | M1 | M2 | M3 | M4 | M5 | M6 | M7 | M8 | **Total** |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| VALIDATED | 4 | 4 | 13 | 1 | 7 | 6 | 3 | 2 | 2 | **42** |
+| VALIDATED | 4 | 4 | 13 | 1 | 7 | 6 | 4 | 2 | 2 | **43** |
 | VALIDATED-VIA-MOCK | 0 | 1 | 0 | 0 | 0 | 0 | 1 | 1 | 0 | **3** |
 | MANUAL | 1 | 0 | 3 | 1 | 1 | 0 | 0 | 1 | 0 | **7** |
-| MISS | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 | **3** |
+| MISS | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | **2** |
 | **Total** | **6** | **5** | **16** | **2** | **8** | **6** | **5** | **4** | **3** | **55** |
 
 §4 walk: 9 MANUAL, 1 MISS (item 9, budgets). Nothing else failed.
 
 Base checks: `cargo fetch`, `cargo build`, `cargo test --all-targets`
-(164 passed / 0 failed), `cargo clippy --all-targets -- -D warnings`, and
-`cargo fmt --all -- --check` are all green. The three product misses are F1
-(corrupt-settings toast missing), F2 (idle RSS), F3 (loaded RSS); F4 (payload)
-additionally fails walk item 9, and F5 records the one branch the mock cannot
-reach. The MANUAL set is the interactive/packaged/live-daemon surface, plus
-`dx`-dependent window checks.
+(166 passed / 0 failed), `cargo clippy --all-targets -- -D warnings`, and
+`cargo fmt --all -- --check` are all green. The two product misses are F1
+(idle RSS) and F2 (loaded RSS); F3 (payload) additionally fails walk item 9, and
+F4 records the one branch the mock cannot reach. The MANUAL set is the
+interactive/packaged/live-daemon surface, plus `dx`-dependent window checks.

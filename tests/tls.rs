@@ -380,6 +380,15 @@ impl Drop for TlsTestServer {
 
 /// Complete the handshake, then hold the connection until the peer leaves.
 fn serve_connection(config: Arc<rustls::ServerConfig>, stream: TcpStream) {
+    // The listener is non-blocking, and macOS hands the accepted socket back
+    // in the same non-blocking mode. Make it blocking before any I/O: under
+    // load `complete_io` can otherwise reach for a byte that has not arrived
+    // yet, fail with `WouldBlock`, and drop the connection mid-handshake -
+    // which the client sees as "unexpected end of file" instead of the
+    // certificate this test is here to fetch.
+    stream
+        .set_nonblocking(false)
+        .expect("the accepted stream is blocking");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("the read timeout is set");
