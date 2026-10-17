@@ -1,8 +1,8 @@
 # Platform parity
 
 SC-012 asks the same functional checks to pass on macOS, Windows, and Linux,
-with the documented Linux exceptions (system startup, magnet registration,
-autostart) and notify-only updates. This file records, per capability, what
+with the documented Linux exceptions (system startup and magnet
+registration) and notify-only updates. This file records, per capability, what
 each platform does and where the three diverge.
 
 Sources: `docs/desktop.md`, `docs/acceptance.md` (M7), FR-121…FR-131, and the

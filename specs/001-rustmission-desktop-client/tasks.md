@@ -124,7 +124,7 @@ Single binary crate at the repository root: `src/`, `tests/`, `assets/`, `docs/`
 ### Implementation for User Story 2
 
 - [X] T035 [US2] Implement `src/format.rs`: bytes/bits speed, sizes, durations, dates, ratio, ETA, and clean-name formatting per transmission-rpc.md §5
-- [X] T036 [US2] Implement `src/transmission/map.rs`: the single 39-field slim list constant, the RPC → `TorrentRow` mapping, and the status/bucket predicates — no code path may add a heavyweight field to a list poll (FR-024, FR-030, FR-033)
+- [X] T036 [US2] Implement `src/transmission/map.rs`: the single 41-field slim list constant, the RPC → `TorrentRow` mapping, and the status/bucket predicates — no code path may add a heavyweight field to a list poll (FR-024, FR-030, FR-033)
 - [X] T037 [US2] Implement the poll shapes in `src/transmission/session.rs`: full slim `torrent-get` on connect, `"ids": "recently-active"` every `refresh_rate_ms` (1000/2000/4000), a full slim poll plus reconcile every 30 s that removes rows absent from the response, at most one list request in flight, and a skipped tick instead of a queued overlapping poll, such that a change made on the daemon appears within one interval for each of the three choices (FR-020, FR-021, FR-022, FR-023, FR-027, SC-002)
 - [X] T038 [US2] Implement the parallel light `session-get` in `src/transmission/session.rs` reading `download-dir-free-space` and emitting `Event::FreeSpace` for the footer (FR-038)
 - [X] T039 [US2] Implement failure handling in `src/transmission/session.rs`: a "Connection lost" banner state for a refresh failure that is not a stale connection, retain the last known rows, retry on the same interval, clear on the next success, and indicate slow synchronization in the status area without blocking the interface (FR-028, FR-029)
@@ -288,7 +288,7 @@ Single binary crate at the repository root: `src/`, `tests/`, `assets/`, `docs/`
 - [X] T097 [P] Write `tests/scope_guard.rs` asserting the scope exclusions hold across the tree: no server-type or client-type picker, no built-in torrent engine, no mock or dormant client-plugin abstraction, no rename-on-add / skip-hash-check / first-and-last-piece priority / alternative speed toggle, and no bundled browser engine, Node runtime, or separate renderer process (FR-138, FR-139, FR-140, FR-141, FR-142)
 - [X] T098 [P] Verify the repository contains no copied source, markup, styles, or artwork from the reference implementation, and that `LICENSE` covers this repository only (FR-143, SC-009)
 - [X] T099 [P] Update `README.md` and `docs/`, and confirm every API substitution, added platform dependency, and measured performance result is recorded in `docs/DECISIONS.md` (FR-145, FR-146)
-- [X] T100 [P] Record functional parity for macOS, Windows, and Linux in `docs/platform-parity.md`, listing the documented Linux exceptions (system startup, magnet registration, autostart) and notify-only updates (SC-012)
+- [X] T100 [P] Record functional parity for macOS, Windows, and Linux in `docs/platform-parity.md`, listing the documented Linux exceptions (system startup, magnet registration) and notify-only updates (SC-012)
 
 ---
 

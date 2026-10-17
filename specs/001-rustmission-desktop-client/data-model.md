@@ -139,7 +139,7 @@ The rename-on-add, skip-hash-check, and first/last-piece priority options are **
 
 ### 2.2 TorrentRow
 
-The compact per-torrent record the worker emits and the UI renders. One row is built from the 39 slim list fields; it holds no arrays and no raw RPC values (FR-024, FR-033).
+The compact per-torrent record the worker emits and the UI renders. One row is built from the 41 slim list fields; it holds no arrays and no raw RPC values (FR-024, FR-033).
 
 | Field | Type | Source | Notes |
 | --- | --- | --- | --- |

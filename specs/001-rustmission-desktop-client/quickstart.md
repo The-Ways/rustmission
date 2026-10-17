@@ -167,7 +167,7 @@ On macOS, against a real daemon:
 7. Open details and edit files, peers, and trackers.
 8. Change every setting, quit, relaunch, and confirm the same settings and window bounds.
 9. With 2,000 torrents, confirm the budgets hold.
-10. Repeat the functional checks on Windows and Linux, expecting only the documented exceptions: system startup, magnet registration, and autostart are hidden on Linux, and updates only notify.
+10. Repeat the functional checks on Windows and Linux, expecting only the documented exceptions: system startup and magnet registration are hidden on Linux, and updates only notify.
 
 Any miss is filed as a bug against the relevant `SPEC.md` or `docs/` section — not as a new feature. A new idea goes into `docs/DECISIONS.md` and stops.
 

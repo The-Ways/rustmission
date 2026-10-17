@@ -34,13 +34,13 @@ process.
 
 ## 4. The slim list field count
 
-`contracts/transmission-rpc.md` says "39 fields" but the list it enumerates
-holds 41 names. The names win: `src/transmission/map.rs` sends all 41
-(`activityDate` through `uploadRatio`, including `downloadLimit`,
-`downloadLimited`, `uploadLimit`, and `uploadLimited`). No heavyweight field
-(`files`, `fileStats`, `peers`, `pieces`, `availability`, `priorities`,
-`wanted`, `trackerStats`, `magnetLink`, `comment`, `webseeds`) is ever added
-to a list poll (FR-024).
+`contracts/transmission-rpc.md` §3 enumerates the slim list field set; it
+holds 41 names, and `src/transmission/map.rs` sends all 41 (`activityDate`
+through `uploadRatio`, including `downloadLimit`, `downloadLimited`,
+`uploadLimit`, and `uploadLimited`). No heavyweight field (`files`,
+`fileStats`, `peers`, `pieces`, `availability`, `priorities`, `wanted`,
+`trackerStats`, `magnetLink`, `comment`, `webseeds`) is ever added to a list
+poll (FR-024).
 
 ## 5. The stylesheet is embedded, not resolved through `asset!`
 

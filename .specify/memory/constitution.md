@@ -124,9 +124,10 @@ copying its code would make the license and the maintenance story ambiguous.
   engine, the Squirrel/electron-updater pipeline, pixel-matching screenshots, plugins,
   themes beyond light/dark/system, a web-hosted mode, rename-on-add, skip-hash-check,
   first-and-last-piece priority, and the alternative speed toggle.
-- Platform exceptions: Linux hides system startup, magnet registration, and desktop
-  autostart (it still accepts a `magnet:` argument). Updates only notify and open the
-  release page; the binary MUST NOT be downloaded or replaced in v1.
+- Platform exceptions: Linux hides system startup (the login-launch control) and
+  magnet registration (it still accepts a `magnet:` argument); no desktop autostart
+  file is written. Updates only notify and open the release page; the binary MUST
+  NOT be downloaded or replaced in v1.
 - Packaging uses `dx bundle`: macOS `.app` and `.dmg`, Windows NSIS or MSI (64-bit,
   one installer), Linux `.deb` and AppImage.
 
@@ -165,4 +166,4 @@ copying its code would make the license and the maintenance story ambiguous.
 - Runtime development guidance lives in `SPEC.md` and `docs/`, notably
   `docs/architecture.md`, `docs/acceptance.md`, and `docs/DECISIONS.md`.
 
-**Version**: 1.0.0 | **Ratified**: 2026-10-14 | **Last Amended**: 2026-10-14
+**Version**: 1.0.1 | **Ratified**: 2026-10-14 | **Last Amended**: 2026-10-17

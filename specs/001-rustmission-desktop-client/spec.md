@@ -248,7 +248,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-021**: The system MUST perform a full list refresh on connect and thereafter refresh only recently changed torrents, with periodic full reconciliations.
 - **FR-022**: The system MUST perform a full reconciliation at least every 30 seconds so torrents removed by another client disappear.
 - **FR-023**: The system MUST keep at most one list refresh in flight and MUST skip a scheduled refresh rather than queueing overlapping ones.
-- **FR-024**: The system MUST use the fixed compact field set enumerated in `contracts/transmission-rpc.md` (see `docs/DECISIONS.md` §4 for its field count) for routine list refreshes and MUST NOT request file lists, file statistics, peer lists, piece maps, priorities, or wanted flags in them.
+- **FR-024**: The system MUST use the fixed 41-field compact set enumerated in `contracts/transmission-rpc.md` for routine list refreshes and MUST NOT request file lists, file statistics, peer lists, piece maps, priorities, or wanted flags in them.
 - **FR-025**: The system MUST request heavyweight data (file lists, peers, pieces, availability) only when a details view or an enabled column needs it.
 - **FR-026**: The system MUST request availability data only for the currently visible rows and only when the availability column is enabled.
 - **FR-027**: The system MUST remove a torrent from the list immediately after the user's own removal succeeds, without waiting for a reconciliation.
@@ -282,7 +282,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-052**: The system MUST clear the current torrent selection when the user changes the status, label, or tracker filter.
 - **FR-053**: The system MUST allow the sidebar to be collapsed and MUST remember that state; in collapsed mode the label and tracker lists MUST remain reachable.
 - **FR-054**: The system MUST open a torrent's details on double-click and MUST provide the documented context menu with its shortcuts.
-- **FR-055**: The system MUST provide an application menu covering the documented application, File, Edit, Actions, View, Servers, Window, and Help menus through the operating system's native menu bar, with the macOS application menu carrying Quit and the File menu carrying Exit on Windows and Linux, and the same items and global shortcuts on every platform.
+- **FR-055**: The system MUST provide an application menu covering the documented application, File, Edit, Actions, View, Servers, Window, and Help menus through the operating system's native menu bar; platform-specific item placement and accelerators are documented in `docs/ui.md` (for example, the macOS application menu carries Quit and Preferences, while the File menu carries Settings and Exit on Windows and Linux).
 - **FR-056**: The system MUST provide the documented keyboard shortcuts for details, start, pause, verify, label, delete, delete-with-data, add, add-advanced, paste, paste-advanced, search, settings, select-all, server switching, and full screen.
 - **FR-057**: The system MUST disable action menus and show "No actions available" while disconnected.
 - **FR-058**: The system MUST show in-app notices for errors and successes, stacked, dismissible by click and dismissed automatically after 6 seconds.
@@ -425,7 +425,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **SC-009**: The repository contains no copied source, markup, styles, or artwork from the reference implementation.
 - **SC-010**: A magnet link opened from the operating system adds a torrent in the running app, and a second launch forwards its argument and exits.
 - **SC-011**: A user can narrow a large list to a specific torrent by typing part of its name or its info hash, with results appearing within a quarter second of typing stopping.
-- **SC-012**: The same functional checks pass on macOS, Windows, and Linux, except for the documented Linux exceptions (login launch and magnet registration) and update behavior, which only notifies.
+- **SC-012**: The same functional checks pass on macOS, Windows, and Linux, except for the documented Linux exceptions (system startup and magnet registration) and update behavior, which only notifies.
 
 ## Assumptions
 
