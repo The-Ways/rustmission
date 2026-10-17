@@ -9,7 +9,7 @@ description: "Task list for rustmission — Lightweight Desktop Transmission Cli
 
 **Prerequisites**: [plan.md](./plan.md) (required), [spec.md](./spec.md) (required for user stories), [research.md](./research.md), [data-model.md](./data-model.md), [contracts/](./contracts/), [quickstart.md](./quickstart.md)
 
-**Tests**: INCLUDED. They are not optional here — [plan.md](./plan.md) §Testing fixes the test surface (`cargo test`, wiremock/httpmock RPC tests, daemon tests gated by `TRANSMISSION_RPC_URL`) and `docs/milestones.md` §Agent rules states "Write the mapping tests before the UI for that mapping." Test tasks therefore come first inside each user story and MUST fail before their implementation tasks.
+**Tests**: INCLUDED. They are not optional here — [plan.md](./plan.md) §Testing fixes the test surface (`cargo test`, wiremock RPC tests, daemon tests gated by `TRANSMISSION_RPC_URL`) and `docs/milestones.md` §Agent rules states "Write the mapping tests before the UI for that mapping." Test tasks therefore come first inside each user story and MUST fail before their implementation tasks.
 
 **Organization**: Tasks are grouped by user story so each story is independently implementable and testable. Story priorities are exactly those in [spec.md](./spec.md): US1 P1 → US8 P8.
 
@@ -47,7 +47,7 @@ Single binary crate at the repository root: `src/`, `tests/`, `assets/`, `docs/`
 **Purpose**: Project initialization and the repository layout fixed by `SPEC.md` and plan.md §Project Structure.
 
 - [X] T001 Create the repository scaffolding: `Cargo.toml` (single binary crate named `rustmission`), `Dioxus.toml` (desktop platform, bundle ids, assets), `LICENSE` (MIT, this repository only), `.gitignore`, `README.md`
-- [X] T002 [P] Declare pinned dependencies in `Cargo.toml`: dioxus 0.7.10 `desktop`, reqwest 0.13.5 `rustls-tls`+`json`, tokio 1.53.3, serde/serde_json, keyring 4.2.0, directories 6.0.0, thiserror, uuid 1.28.0 (v4), base64, url, percent-encoding, semver, tracing/tracing-subscriber, open, arboard, single-instance, auto-launch, notify-rust, bendy, fuzzy-matcher; dev-dependencies wiremock or httpmock, tempfile, rustls-pemfile
+- [X] T002 [P] Declare pinned dependencies in `Cargo.toml`: dioxus 0.7.10 `desktop`, reqwest 0.13.5 `rustls-tls`+`json`, tokio 1.53.3, serde/serde_json, keyring 4.2.0, directories 6.0.0, thiserror, uuid 1.28.0 (v4), base64, url, percent-encoding, semver, tracing/tracing-subscriber, open, arboard, single-instance, auto-launch, notify-rust, bendy, fuzzy-matcher; dev-dependencies wiremock, tempfile, rustls-pemfile
 - [X] T003 [P] Author the single stylesheet `assets/app.css` with light/dark custom properties and a `data-theme` root attribute (no runtime CSS-in-JS)
 - [X] T004 [P] Author the single icon source `assets/icon.svg`
 - [X] T005 [P] Create `docs/DECISIONS.md` containing only a heading (M0 requirement)
@@ -91,7 +91,7 @@ Single binary crate at the repository root: `src/`, `tests/`, `assets/`, `docs/`
 
 > **NOTE: Write these tests FIRST, ensure they FAIL before implementation**
 
-- [X] T022 [P] [US1] Write `tests/rpc_client.rs`: URL building (IPv6 host bracketing, duplicate-slash stripping, pasted `https://host:9091/transmission/rpc` split into protocol/host/port), 409 CSRF replay of the **identical** body **once**, 401 → `Authentication`, a daemon reply whose `result` is anything other than `success` is an error and is surfaced (FR-005), and the timeout/unreachable/address/5xx/malformed mappings — against wiremock or httpmock (FR-002, FR-004, FR-019)
+- [X] T022 [P] [US1] Write `tests/rpc_client.rs`: URL building (IPv6 host bracketing, duplicate-slash stripping, pasted `https://host:9091/transmission/rpc` split into protocol/host/port), 409 CSRF replay of the **identical** body **once**, 401 → `Authentication`, a daemon reply whose `result` is anything other than `success` is an error and is surfaced (FR-005), and the timeout/unreachable/address/5xx/malformed mappings — against wiremock (FR-002, FR-004, FR-019)
 - [X] T023 [P] [US1] Extend `tests/settings.rs`: server profile create/rename/reorder/remove, exactly one profile marked default (marking a new one clears the previous), `last_used_unix_ms` recorded, removing the active profile deletes its keychain item and trusted-certificate reference (FR-007, FR-009, FR-010, FR-011)
 
 ### Implementation for User Story 1

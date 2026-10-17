@@ -616,8 +616,9 @@ the wayland-client dependency.
 ## 2026-10-17 - Mock RPC server: `wiremock` over `httpmock` (T022; FR-004, FR-019)
 
 `plan.md` carried "wiremock 0.6.5 or httpmock 0.8.3" as an unresolved
-dev-dependency. `Cargo.toml` declares `wiremock = "0.6.5"` and
-`tests/rpc_client.rs`, `tests/update_check.rs`, and `tests/tls.rs` use its
+dev-dependency. `Cargo.toml` declares `wiremock = "0.6.5"`, and
+`tests/rpc_client.rs` and `tests/update_check.rs` use its
 `MockServer`/`Mock`/`ResponseTemplate` API for the 409 replay, error-mapping,
-action-body, add/duplicate, update-check, and TLS cases. No `httpmock`
-dependency is present.
+action-body, add/duplicate, and update-check cases. `tests/tls.rs` is a real
+rustls socket test and does not use wiremock. No `httpmock` dependency is
+present.

@@ -348,7 +348,7 @@ Persisted per server (`sort_key`, `sort_desc`).
 | `title` | `String` | e.g. "Invalid action" |
 | `body` | `String` | e.g. "The action could not be performed because the server responded with a faulty reply" |
 
-Notices stack, dismiss on click, and auto-dismiss after a short delay (FR-058). Raw daemon `result` strings go to the log, not the notice, except the duplicate-torrent message (FR-072).
+Notices stack, dismiss on click, and auto-dismiss after 6 seconds (FR-058). Raw daemon `result` strings go to the log, not the notice, except the duplicate-torrent message (FR-072).
 
 ---
 

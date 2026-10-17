@@ -54,7 +54,7 @@ A connected user watches the torrent list update on the interval they chose, nar
 1. **Given** a connected daemon, **When** the refresh interval elapses, **Then** the list reflects changes without the user doing anything, and the footer totals cover the filtered rows only.
 2. **Given** torrents in several states, **When** the user picks a sidebar status filter, **Then** the list and counts match the documented predicates and a torrent reported as failed can also appear in its state bucket.
 3. **Given** the daemon reports at least one label, **When** the user opens the sidebar, **Then** a Labels section lists "No label" plus every label; **Given** the daemon reports no labels, **Then** the Labels section is absent.
-4. **Given** the search field, **When** the user types a partial name, **Then** fuzzy name matches and case-insensitive info-hash substring matches are shown together, after a short debounce.
+4. **Given** the search field, **When** the user types a partial name, **Then** fuzzy name matches and case-insensitive info-hash substring matches are shown together, after a 150 ms debounce.
 5. **Given** a sorted list, **When** the user clicks a column header, **Then** the list sorts by that column and a second click reverses the direction, with the active column and direction marked.
 6. **Given** several rows, **When** the user clicks, modifier-clicks, and shift-clicks, **Then** selection follows the documented single/toggle/range model, and arrow keys move or extend the selection while keeping the target row visible.
 7. **Given** a selection and an active filter, **When** the filter hides some selected rows, **Then** those torrents stay selected and actions still apply to the whole selection.
@@ -185,7 +185,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 2. **Given** an idle connected app with no torrents, **Then** memory stays under the documented idle ceiling.
 3. **Given** a warm start, **Then** the first frame is painted within the documented time.
 4. **Given** a routine list refresh for two thousand torrents, **Then** the response stays under the documented size and contains no piece or peer arrays.
-5. **Given** any list size, **Then** the rendered document holds only the visible rows plus a small overscan.
+5. **Given** any list size, **Then** the rendered document holds only the visible rows plus an overscan of 8 rows.
 6. **Given** a budget is missed, **Then** the fix removes work rather than adding threads or retaining whole payloads.
 
 ---
@@ -194,7 +194,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 
 - **Session handshake**: the daemon rejects the first request with a session-identifier challenge; the app must record the identifier and retry the identical request once, and must never show that rejection as a user error.
 - **Mid-session disconnection**: refreshes fail while torrents are on screen; the app keeps the last rows and shows a banner until a refresh succeeds.
-- **Slow refresh**: a single refresh takes far longer than the interval; the app notes slow synchronization and skips rather than queues overlapping refreshes.
+- **Slow refresh**: a single refresh takes far longer than the interval; the app skips missed ticks rather than queueing overlapping refreshes, and shows synchronization in progress until the snapshot arrives.
 - **Stale connection**: responses belonging to a previous connection arrive after a server switch; they must be dropped and nothing from the old daemon may appear.
 - **Corrupt settings**: the settings document cannot be parsed; it is preserved as a backup, defaults apply, and the user is told once.
 - **Off-screen window**: saved window bounds fall outside any visible display; the window is centered instead of restored off-screen.
@@ -253,7 +253,7 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-026**: The system MUST request availability data only for the currently visible rows and only when the availability column is enabled.
 - **FR-027**: The system MUST remove a torrent from the list immediately after the user's own removal succeeds, without waiting for a reconciliation.
 - **FR-028**: The system MUST show a "Connection lost" banner when a refresh fails for a reason other than a stale connection, MUST retain the last known rows, MUST retry on the same interval, and MUST clear the banner on the next success.
-- **FR-029**: The system MUST indicate synchronization in progress in the status area while a list refresh is outstanding, without blocking the interface.
+- **FR-029**: The system MUST indicate synchronization in progress in the status area while the first snapshot after connecting or after a lost connection has not yet arrived, without blocking the interface.
 - **FR-030**: The system MUST map daemon torrent states to user-facing statuses — Verifying, Queued to Verify, Queued, Seeding, Downloading, Error, Stopped, Completed, Unknown — using the documented precedence, where Queued to Verify takes precedence over Queued.
 - **FR-031**: The system MUST use verification progress rather than overall progress as the displayed percentage while a torrent is verifying.
 - **FR-032**: The system MUST derive the sidebar buckets All, Downloading, Finished, Seeding, Stopped, and Failed from the documented predicates, and MUST allow a torrent to appear in Failed and another bucket at the same time.

@@ -190,11 +190,11 @@ Files and peers and trackers show a spinner on first load and an inline error wi
 
 - Connected, zero torrents: empty table, sidebar counts at zero. No illustration required.
 - Connection lost: banner “Connection lost!” over the page. Keep the last rows.
-- Slow sync: a subtle status-bar note, not a modal.
+- Synchronizing: a subtle status-bar note shown while a snapshot is pending, not a modal.
 
 ## Menus
 
-Build the menu in Rust and attach it with the Dioxus 0.7 desktop menu API. If that API cannot express a native menu bar on a platform, draw the same items in a custom bar and keep the shortcuts global.
+Build the menu in Rust and attach it as the native menu bar with the Dioxus 0.7 desktop menu API, keeping the shortcuts global.
 
 Menu contents follow Electorrent’s `deriveTitleMenu`, minus client switching semantics.
 
