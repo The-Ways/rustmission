@@ -28,6 +28,14 @@ const MEASURE_SCRIPT: &str = r#"
 const el = document.querySelector('.ttable__body');
 dioxus.send(el ? [el.clientHeight, el.clientWidth] : [0, 0]);
 "#;
+/// Measured once the context menu is on screen so it can be kept in the
+/// window; the same `dioxus.send` handshake as `MEASURE_SCRIPT`.
+const MENU_MEASURE_SCRIPT: &str = r#"
+const el = document.querySelector('.menu--context');
+dioxus.send(el ? [el.clientHeight, el.clientWidth] : [0, 0]);
+"#;
+/// The gap kept between a popup and the window edge (FR-054).
+const MENU_MARGIN: f64 = 8.0;
 
 /// An in-flight column resize.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -275,6 +283,43 @@ pub fn TorrentTable() -> Element {
     }
 }
 
+/// The window's logical size, the coordinate space `position: fixed` uses.
+fn window_size() -> (f64, f64) {
+    let context = dioxus::desktop::window();
+    let size = context.window.inner_size();
+    let scale = context.window.scale_factor();
+    (size.width as f64 / scale, size.height as f64 / scale)
+}
+
+/// The top-left corner for a `menu`-sized popup opened at `click`.
+///
+/// The menu opens below and to the right of the pointer. It flips above the
+/// pointer when the bottom edge would be cut off, then both axes are clamped
+/// inside `viewport` with a `MENU_MARGIN` gap. A viewport smaller than the menu
+/// pins the corner at the margin instead of pushing it negative, so the
+/// stylesheet's height cap plus scrollbar can reach every item (FR-054).
+fn menu_placement(click: (f64, f64), menu: (f64, f64), viewport: (f64, f64)) -> (f64, f64) {
+    let (click_x, click_y) = click;
+    let (menu_width, menu_height) = menu;
+    let (view_width, view_height) = viewport;
+
+    // Flip above the pointer when the menu would run past the bottom edge.
+    let top = if click_y + menu_height + MENU_MARGIN > view_height {
+        click_y - menu_height
+    } else {
+        click_y
+    };
+
+    // Clamp into the margins; `max(.., MENU_MARGIN)` keeps the corner pinned
+    // when the menu is larger than the viewport on that axis.
+    let max_left = (view_width - menu_width - MENU_MARGIN).max(MENU_MARGIN);
+    let max_top = (view_height - menu_height - MENU_MARGIN).max(MENU_MARGIN);
+    (
+        click_x.clamp(MENU_MARGIN, max_left),
+        top.clamp(MENU_MARGIN, max_top),
+    )
+}
+
 /// The right-click menu for a torrent row (FR-054).
 #[component]
 fn RowContextMenu(x: f64, y: f64, close: EventHandler<()>) -> Element {
@@ -284,6 +329,29 @@ fn RowContextMenu(x: f64, y: f64, close: EventHandler<()>) -> Element {
     let ids = state.selection.read().ordered();
     let has_selection = !ids.is_empty() && connected;
     let only = state.selection.read().ordered().first().cloned();
+
+    // The measured menu size, and whether the measurement has run at all. The
+    // menu is kept hidden until then so it never paints at the raw pointer
+    // point before it is clamped into the window.
+    let mut menu_size = use_signal(|| None::<(f64, f64)>);
+    let mut measured = use_signal(|| false);
+    use_effect(move || {
+        spawn(async move {
+            let mut eval = document::eval(MENU_MEASURE_SCRIPT);
+            if let Ok(size) = eval.recv::<[f64; 2]>().await {
+                if size[0] > 0.0 && size[1] > 0.0 {
+                    menu_size.set(Some((size[1], size[0])));
+                }
+            }
+            measured.set(true);
+        });
+    });
+    let (left, top) = menu_placement((x, y), menu_size().unwrap_or((0.0, 0.0)), window_size());
+    let visibility = if measured() {
+        ""
+    } else {
+        "visibility: hidden;"
+    };
 
     let send = {
         let commands = commands.clone();
@@ -306,7 +374,7 @@ fn RowContextMenu(x: f64, y: f64, close: EventHandler<()>) -> Element {
     rsx! {
         div {
             class: "menu menu--context",
-            style: "left: {x}px; top: {y}px",
+            style: "left: {left}px; top: {top}px; {visibility}",
             button {
                 class: "menu__item",
                 disabled: !has_selection,
@@ -817,4 +885,83 @@ fn scroll_into_view(index: usize, scroll_top: &mut Signal<f64>, viewport: &Signa
         );
         let _ = document::eval(&script);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{menu_placement, MENU_MARGIN};
+
+    /// The menu and the window the placement cases share, unless a case says
+    /// otherwise: a 220x400 menu in a 1000x800 window.
+    const MENU: (f64, f64) = (220.0, 400.0);
+    const VIEWPORT: (f64, f64) = (1000.0, 800.0);
+
+    /// A click with room below and to the right is not moved.
+    #[test]
+    fn fits_below_and_to_the_right() {
+        assert_eq!(
+            menu_placement((100.0, 100.0), MENU, VIEWPORT),
+            (100.0, 100.0)
+        );
+    }
+
+    /// A click near the bottom flips the menu above the pointer.
+    #[test]
+    fn flips_above_when_it_would_overflow_the_bottom() {
+        assert_eq!(
+            menu_placement((100.0, 600.0), MENU, VIEWPORT),
+            (100.0, 600.0 - MENU.1)
+        );
+    }
+
+    /// A click near the right edge is pulled left, keeping the margin.
+    #[test]
+    fn clamps_against_the_right_edge() {
+        assert_eq!(
+            menu_placement((950.0, 100.0), MENU, VIEWPORT),
+            (VIEWPORT.0 - MENU.0 - MENU_MARGIN, 100.0)
+        );
+    }
+
+    /// A click inside the top-left margin is pushed out to it.
+    #[test]
+    fn clamps_against_the_left_and_top_margins() {
+        assert_eq!(
+            menu_placement((2.0, 3.0), MENU, VIEWPORT),
+            (MENU_MARGIN, MENU_MARGIN)
+        );
+    }
+
+    /// A window smaller than the menu on both axes pins the top-left corner,
+    /// leaving the overflow to the stylesheet's height cap and scrollbar.
+    #[test]
+    fn pins_the_corner_when_the_viewport_is_smaller_than_the_menu() {
+        assert_eq!(
+            menu_placement((50.0, 50.0), (500.0, 600.0), (400.0, 300.0)),
+            (MENU_MARGIN, MENU_MARGIN)
+        );
+    }
+
+    /// A click exactly on the bottom-right corner still lands fully inside,
+    /// with the margin on every edge it can keep.
+    #[test]
+    fn click_on_the_bottom_right_corner_stays_inside() {
+        let (left, top) = menu_placement((1000.0, 800.0), MENU, VIEWPORT);
+        assert_eq!(left, VIEWPORT.0 - MENU.0 - MENU_MARGIN);
+        assert_eq!(top, VIEWPORT.1 - MENU.1 - MENU_MARGIN);
+        assert!(left >= MENU_MARGIN);
+        assert!(left + MENU.0 + MENU_MARGIN <= VIEWPORT.0);
+        assert!(top >= MENU_MARGIN);
+        assert!(top + MENU.1 + MENU_MARGIN <= VIEWPORT.1);
+    }
+
+    /// The flipped position still respects the top margin when the pointer is
+    /// high but the menu is too tall to fit below it.
+    #[test]
+    fn flipped_menu_respects_the_top_margin() {
+        assert_eq!(
+            menu_placement((100.0, 300.0), MENU, (1000.0, 500.0)),
+            (100.0, MENU_MARGIN)
+        );
+    }
 }
