@@ -45,6 +45,14 @@ minimum_system_version = "10.15"
 # (`bundle.macos.license` exists in the 0.7.10 schema but the macOS bundler
 # never reads it; the LICENSE travels via `resources` above.)
 
+# WebView2 handling (FR-131). dioxus-cli 0.7.10 defaults to `OfflineInstaller`,
+# which embeds the full ~150 MB WebView2 runtime installer and turns the ~5 MB
+# application into a ~184 MB download. Windows 10 and 11 ship the WebView2
+# runtime, so the installer asks the small bootstrapper to fetch it only when it
+# is missing, and runs it silently. See docs/DECISIONS.md, 2026-10-18.
+[bundle.windows]
+webview_install_mode = { DownloadBootstrapper = { silent = true } }
+
 # One Windows installer (FR-131): NSIS, the `dx bundle` default. It produces a
 # single .exe and needs no Windows-only build tooling the way MSI's WiX
 # (candle.exe/light.exe) does. scripts/bundle.sh passes
