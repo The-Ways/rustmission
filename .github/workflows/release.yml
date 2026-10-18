@@ -1,0 +1,184 @@
+# Releases: build the documented macOS and Windows packages on GitHub-hosted
+# runners and attach them to a GitHub Release.
+#
+# The pipeline packages every platform with scripts/bundle.sh (the documented
+# packaging path, T090/FR-131), so a release and a local
+# `bash scripts/bundle.sh <platform>` produce the same artefacts. The script
+# refuses a foreign host on purpose, so each format is built on its own runner:
+#
+#   macOS   .app + .dmg   macos-15 (arm64) and macos-15-intel (x64)
+#   Windows NSIS .exe     windows-latest (x64)
+#
+# Linux (.deb + AppImage) is deliberately not part of this workflow.
+#
+# Trigger:
+#   * pushing a tag that matches `v*`  -> builds and publishes that tag
+#   * running the workflow manually    -> builds and publishes `inputs.tag`
+#
+# The update check in src/transmission/update.rs compares the release tag
+# against CARGO_PKG_VERSION, so the tag must be `v<Cargo.toml version>`
+# (`v0.1.0` for the current 0.1.0) for the "Update available" notice to fire.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (for example v0.1.0); must match Cargo.toml"
+        required: true
+        type: string
+      draft:
+        description: "Create the release as a draft"
+        required: false
+        default: false
+        type: boolean
+
+# The per-job `contents: write` on the release job is the only grant needed;
+# Actions permissions are limited at the top and opened only there.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # The CLI that matches the pinned dioxus 0.7.10 in Cargo.lock (scripts/bundle.sh
+  # names the same version). The prebuilt binaries below avoid a ~15 minute
+  # `cargo install dioxus-cli` compile on every run.
+  DIOXUS_VERSION: "0.7.10"
+  DIOXUS_RELEASE_BASE: https://github.com/DioxusLabs/dioxus/releases/download
+
+jobs:
+  macos:
+    name: macOS ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      # One architecture failing must not cancel the other; the release job
+      # still waits for every build to succeed.
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15 # Apple Silicon
+            label: arm64
+          - runner: macos-15-intel # Intel
+            label: x64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the Dioxus 0.7 CLI
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            arm64) dx_arch=aarch64 ;;
+            x86_64) dx_arch=x86_64 ;;
+            *) echo "unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="dx-${dx_arch}-apple-darwin.tar.gz"
+          curl -fsSL -o "$archive" "$DIOXUS_RELEASE_BASE/v$DIOXUS_VERSION/$archive"
+          mkdir -p "$HOME/.cargo/bin"
+          tar -xzf "$archive" -C "$HOME/.cargo/bin"
+          rm -f "$archive"
+          chmod +x "$HOME/.cargo/bin/dx"
+          # Apple silicon refuses to run an unsigned binary; re-signing ad-hoc
+          # keeps the downloaded CLI launchable when it arrives without one.
+          codesign --force --sign - "$HOME/.cargo/bin/dx" 2>/dev/null || true
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          dx --version
+      - name: Drop any stale bundle output restored from the cache
+        # rust-cache restores all of target/, including target/dx. Bundles from
+        # a previous release would otherwise be uploaded next to the fresh ones.
+        run: rm -rf target/dx
+      - name: Bundle macOS
+        run: bash scripts/bundle.sh macos
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rustmission-macos-${{ matrix.label }}
+          path: target/dx/**/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows (NSIS installer)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        # scripts/bundle.sh is a bash script, and it detects the host through
+        # `uname -s` (MINGW*), which is how it decides the Windows branch may run.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the Dioxus 0.7 CLI
+        shell: pwsh
+        run: |
+          $archive = "dx-x86_64-pc-windows-msvc.zip"
+          Invoke-WebRequest -Uri "$env:DIOXUS_RELEASE_BASE/v$env:DIOXUS_VERSION/$archive" -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath "$env:USERPROFILE\.cargo\bin" -Force
+          Remove-Item $archive
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:USERPROFILE\.cargo\bin"
+          & "$env:USERPROFILE\.cargo\bin\dx.exe" --version
+      - name: Drop any stale bundle output restored from the cache
+        run: rm -rf target/dx
+      - name: Bundle Windows
+        run: bash scripts/bundle.sh windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rustmission-windows
+          # Only the installer, not the bare application executable the NSIS
+          # bundler also leaves under target/dx.
+          path: target/dx/**/*-setup.exe
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: List the artefacts
+        run: find artifacts -type f -print | sort
+      - name: Write SHA-256 checksums
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: rustmission ${{ inputs.tag || github.ref_name }}
+          draft: ${{ inputs.draft || false }}
+          # When the workflow creates the tag itself (manual run), pin it to the
+          # commit that was just built rather than the default branch tip.
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          body: |
+            Native packages built by the `release.yml` workflow
+            ([`.github/workflows/release.yml`](https://github.com/The-Ways/rustmission/blob/main/.github/workflows/release.yml))
+            with the Dioxus 0.7 bundler.
+
+            | Platform | Artefact |
+            | --- | --- |
+            | macOS, Apple Silicon | `Rustmission_*_aarch64.dmg` |
+            | macOS, Intel | `Rustmission_*_x86_64.dmg` |
+            | Windows, 64-bit | `Rustmission_*_x64-setup.exe` |
+
+            The macOS builds are unsigned and not notarized, so Gatekeeper blocks
+            the first launch: right-click the app and choose **Open**, or allow it
+            under System Settings → Privacy & Security. Windows may show a
+            SmartScreen prompt for the unsigned installer.
+
+            `SHA256SUMS.txt` holds the checksum of every artefact.
+          files: |
+            artifacts/*
+          fail_on_unmatched_files: true

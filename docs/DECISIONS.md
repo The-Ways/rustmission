@@ -622,3 +622,46 @@ dev-dependency. `Cargo.toml` declares `wiremock = "0.6.5"`, and
 action-body, add/duplicate, and update-check cases. `tests/tls.rs` is a real
 rustls socket test and does not use wiremock. No `httpmock` dependency is
 present.
+
+## 2026-10-18 - Releases are packaged by GitHub Actions, one host per format (T090; FR-131)
+
+`scripts/bundle.sh` refuses to bundle a platform other than the host, so a
+release cannot be assembled on one machine. A new
+`.github/workflows/release.yml` packages each documented format on its own
+GitHub-hosted runner and attaches the artefacts to the GitHub Release for a
+`v*` tag:
+
+| Runner | Artefact |
+| --- | --- |
+| `macos-15` (arm64) | `Rustmission_<version>_aarch64.dmg` |
+| `macos-15-intel` (x64) | `Rustmission_<version>_x86_64.dmg` |
+| `windows-latest` | `Rustmission_<version>_x64-setup.exe` |
+
+Every job runs `bash scripts/bundle.sh <platform>` unchanged, so the release is
+assembled by the same path a developer uses. The macOS DMG carries `dx`'s
+`Arch::as_str` architecture (`aarch64`, `x86_64`) while the NSIS installer uses
+its `windows_arch` (`x64`); the two differ for the same 64-bit target, and the
+README spells each out.
+
+The workflow installs the prebuilt `dx` 0.7.10 binary from the Dioxus release
+page instead of `cargo install dioxus-cli --locked`, which would recompile the
+CLI and its dependency tree on every run to no benefit. `DIOXUS_VERSION` pins
+the same 0.7.10 `scripts/bundle.sh` names in its own error message, and on Apple
+silicon the downloaded binary is re-signed ad-hoc so it launches even when it
+arrives without a signature.
+
+Two details are correctness, not polish. `rust-cache` restores all of `target/`,
+`target/dx` included, so each job deletes `target/dx` before bundling: without
+that, a DMG or installer from an earlier release would be uploaded next to the
+fresh ones, because the artefact name carries the version. And the Windows
+upload matches `*-setup.exe`, because the NSIS bundler also leaves the bare
+application executable under `target/dx`.
+
+The workflow runs on a `v*` tag push or by hand
+(`gh workflow run release.yml -f tag=v0.1.0`, which creates the tag from the
+commit it builds). The tag must be `Cargo.toml`'s version with a `v` prefix,
+because the in-app update check (`src/transmission/update.rs`) only offers a
+release whose tag is a greater semver. Nothing is code-signed or notarized:
+Gatekeeper blocks the first macOS launch, and the release body says so. Linux
+(`.deb` + AppImage) is not part of the release workflow.
+

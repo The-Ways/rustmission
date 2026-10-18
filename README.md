@@ -72,6 +72,39 @@ The measured numbers and the three standing budget misses (routine payload
 bytes, idle RSS, loaded RSS) are recorded in
 [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+## Releasing
+
+Releases are packaged by GitHub Actions, not on a developer machine, because
+each documented format needs its own host and `scripts/bundle.sh` refuses a
+foreign one. Pushing a tag that matches `v*` runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which builds
+in parallel:
+
+| Runner | Artefact |
+| --- | --- |
+| `macos-15` (Apple Silicon) | `Rustmission_<version>_aarch64.dmg` |
+| `macos-15-intel` (Intel) | `Rustmission_<version>_x86_64.dmg` |
+| `windows-latest` (64-bit) | `Rustmission_<version>_x64-setup.exe` |
+
+Every job installs the prebuilt dioxus-cli `dx` 0.7.10 and then runs
+`bash scripts/bundle.sh <platform>`, so a release and a local bundle share one
+packaging path. A final job uploads the `.dmg` and `.exe` files plus
+`SHA256SUMS.txt` to the GitHub Release and generates its notes.
+
+The workflow can also be run by hand, which creates the tag from the commit it
+builds:
+
+```bash
+gh workflow run release.yml -f tag=v0.1.0
+```
+
+Use a tag that matches `Cargo.toml`: the update check
+(`src/transmission/update.rs`) only points at a release whose tag is a semver
+greater than the running build. The macOS bundles are unsigned and
+un-notarized, so Gatekeeper blocks the first launch and the user opens the app
+through the right-click → **Open** path. Linux (`.deb` + AppImage) is not part
+of the release workflow.
+
 ## Where settings and data live
 
 Everything sits under the platform config directory for the application id
