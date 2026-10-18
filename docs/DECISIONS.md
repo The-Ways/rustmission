@@ -655,7 +655,9 @@ Two details are correctness, not polish. `rust-cache` restores all of `target/`,
 that, a DMG or installer from an earlier release would be uploaded next to the
 fresh ones, because the artefact name carries the version. And the Windows
 upload matches `*-setup.exe`, because the NSIS bundler also leaves the bare
-application executable under `target/dx`.
+application executable under `target/dx`. Both platforms then copy their artefact
+into a flat `dist/` directory before upload, because `dx` nests it under
+`target/dx/<app>/bundle/<format>/...` and the release job wants plain file names.
 
 A third, macOS-only detail surfaced on the first real run: `dx bundle` strips the
 release binary with `rust-objcopy`, which since 1.98 links `libLLVM.dylib`
