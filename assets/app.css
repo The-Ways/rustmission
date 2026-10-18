@@ -487,6 +487,7 @@ input, select, textarea {
 }
 .menu {
   position: absolute; top: calc(100% + var(--space-1)); left: 0; z-index: 30; min-width: 220px; padding: var(--space-2);
+  max-height: calc(100vh - 96px); overflow-y: auto;
   background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: var(--radius); box-shadow: var(--shadow);
 }
 .menu__item {
@@ -511,9 +512,12 @@ input, select, textarea {
 .menu__label {
   padding: var(--space-2) var(--space-4); font-size: var(--fs-meta); font-weight: var(--fw-semibold); color: var(--fg-subtle);
 }
-/* The right-click menu is placed at the pointer, not under a button. */
+/* The right-click menu is placed at the pointer, not under a button, and is
+   clamped into the window by `table.rs::menu_placement`. It may use the whole
+   height (minus the same 8px margin on each edge) before it scrolls. */
 .menu--context {
   position: fixed; top: auto; left: auto;
+  max-height: calc(100vh - 16px);
 }
 .menu-scrim {
   position: fixed; inset: 0; z-index: 29;

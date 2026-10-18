@@ -767,3 +767,42 @@ carries the daemon's own `result` string via `AddOutcome::Failed { kind, message
 keeping `ErrorKind` as the vocabulary for the reduced sentence a transport
 failure still shows.
 
+## 2026-10-18 - The right-click menu is flipped and clamped into the window, not left to scroll (FR-054)
+
+A row menu opened near the bottom edge showed only its first items: `RowContextMenu`
+rendered at the raw pointer coordinates with `position: fixed`, and a fixed
+element cannot be scrolled into view, so everything below the window edge was
+permanently unreachable. `src/ui/table.rs::menu_placement(click, menu, viewport)`
+now owns the geometry: it opens below-right of the pointer, flips the menu above
+the pointer when `click.y + menu.height + MENU_MARGIN` would pass the bottom
+edge, then clamps both axes into `[MENU_MARGIN, edge - size - MENU_MARGIN]`
+with `MENU_MARGIN = 8px`. The function is pure and unit-tested (fits, flip,
+right clamp, left/top clamp, viewport smaller than the menu on both axes, click
+exactly on the corner, and a flipped menu held off the top margin).
+
+Flip-and-clamp, not scroll-only: a scroll-only rule cannot move the box at all
+when its anchor is already at the edge, so it would still hide items until the
+user resized the window. When the viewport is smaller than the menu the clamp
+pins the top-left corner at the margin and the stylesheet caps the height
+(`max-height: calc(100vh - 16px)` plus `overflow-y: auto` on `.menu--context`,
+`overflow-y: auto` on `.menu`), so the overflow scrolls instead of being cut off.
+
+The size is measured after mount with the same `document::eval` +
+`dioxus.send([clientHeight, clientWidth])` handshake the table already uses for
+`.ttable__body`, and the viewport comes from
+`dioxus::desktop::window().window.inner_size()` / `scale_factor` - the logical
+coordinate space `position: fixed` uses, matching `src/ui/details/mod.rs`. The
+menu is rendered with `visibility: hidden` for the one frame before the
+measurement lands, so it never flashes at the unclamped point. Everything else
+is unchanged: `prevent_default()` on the event, a not-yet-selected row becoming
+the only selection before the menu opens, and the `.menu-scrim` closing it.
+
+The two `position: absolute` dropdowns in `src/ui/torrents.rs` (More, Labels)
+were checked and are affected in the same vertical direction: they hang below
+the action bar at the top of the window, and a Labels list taller than the
+window was clipped by `.torrents__main { overflow: hidden }` with no scrollbar.
+They now share `.menu`'s `max-height: calc(100vh - 96px)` and `overflow-y: auto`,
+so they scroll; the 96px keeps the box above the window bottom for the action
+bar's offset. The horizontal edge is not a concern for them: the action bar
+starts after the sidebar, so the 220px menu cannot reach the right edge at the
+800px minimum window width.
