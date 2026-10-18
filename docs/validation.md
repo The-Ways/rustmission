@@ -76,7 +76,7 @@ consecutive full-suite runs pass.
 
 | Check | Status | Evidence |
 | --- | --- | --- |
-| `cargo test` passes | VALIDATED | `cargo test --all-targets` exit 0; 164 passed / 0 failed across the 12 test binaries listed above. |
+| `cargo test` passes | VALIDATED | `cargo test --all-targets` exit 0; 166 passed / 0 failed across the 12 test binaries listed above. |
 | `dx serve` opens a window titled rustmission | MANUAL | `dx` is not installed (quickstart §1 says so); installing `dx ^0.7` and opening the dev window on an interactive host is the step. Title logic is unit-covered (`app::tests::title_names_the_profile_only_while_connected`). |
 | Quit and relaunch: theme and window size match | VALIDATED | Probe round-trip: `Theme::Dark` and 1280×800 survive save→reload (`theme=Dark window=1280x800`); `tests/settings.rs::per_server_column_layout_and_window_bounds_survive_a_restart`. Residual: the relaunched window's on-screen geometry was not observed (Findings). |
 | Delete `settings.json` and relaunch: defaults in effect (`refresh_rate_ms` 2000, clean names on, close to tray on) | VALIDATED | Probe `m0.missing-document-defaults`: `refresh_rate_ms=2000 clean_names=true close_to_tray=true`; `tests/settings.rs::missing_document_yields_defaults`. Same relaunch residual. |
