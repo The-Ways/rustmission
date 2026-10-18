@@ -1,5 +1,11 @@
 //! RPC transport behaviour: URL building, the 409 CSRF handshake, the strict
 //! success rule, and every documented error mapping (FR-002 - FR-006, FR-019).
+//!
+//! A body that claims to be "what Transmission sends" is built from a recorded
+//! reply in `tests/fixtures/` (see `PROVENANCE.md`), parsed and adjusted rather
+//! than retyped.
+
+mod common;
 
 use std::time::Duration;
 
@@ -8,9 +14,9 @@ use rustmission::state::add_notice;
 use rustmission::transmission::client::{RpcClient, MISSING_VERSION, SESSION_HEADER};
 use rustmission::transmission::error::ErrorKind;
 use rustmission::transmission::map::{
-    action_request, add_request, add_step, added_torrent_id, details_fields, tracker_add_request,
-    tracker_edit_request, AddStep, FILES_FIELDS, INFO_EXTRA_FIELDS, PEERS_FIELDS, SLIM_FIELDS,
-    TRACKERS_FIELDS, TRACKER_LOOKUP_FIELDS, TRACKER_NOT_FOUND,
+    action_request, add_request, add_step, added_torrent_id, details_fields, is_duplicate,
+    tracker_add_request, tracker_edit_request, AddStep, FILES_FIELDS, INFO_EXTRA_FIELDS,
+    PEERS_FIELDS, SLIM_FIELDS, TRACKERS_FIELDS, TRACKER_LOOKUP_FIELDS, TRACKER_NOT_FOUND,
 };
 use rustmission::transmission::session::{self, CommandSender, EventStream};
 use rustmission::transmission::types::{
@@ -33,7 +39,12 @@ fn profile_for(server: &MockServer) -> ServerProfile {
 }
 
 fn success_body(result: &str) -> serde_json::Value {
-    json!({ "result": result, "arguments": {} })
+    // The daemon's action acknowledgement is `{"result":..,"arguments":{}}`; the
+    // recorded unfetchable-URL reply has the same empty arguments, so only the
+    // result string is adjusted.
+    let mut reply = common::fixture("torrent-add-url-failure.json");
+    reply["result"] = json!(result);
+    reply
 }
 
 #[test]
@@ -97,16 +108,17 @@ async fn a_409_challenge_is_answered_once_with_the_identical_body() {
         .await;
     Mock::given(method("POST"))
         .and(path("/transmission/rpc"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "version": "4.0.5" }
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::fixture("session-get.json")))
         .mount(&server)
         .await;
 
+    let expected_version = common::fixture("session-get.json")["arguments"]["version"]
+        .as_str()
+        .expect("the recorded session-get carries a version")
+        .to_string();
     let client = RpcClient::new(&profile_for(&server), None).expect("client");
     let info = client.connect().await.expect("connect");
-    assert_eq!(info.version, "4.0.5");
+    assert_eq!(info.version, expected_version);
 
     let requests = server.received_requests().await.expect("requests");
     assert_eq!(requests.len(), 2, "exactly one retry");
@@ -159,7 +171,10 @@ async fn unauthorized_maps_to_authentication() {
 async fn only_the_success_result_is_success() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("no such method")))
+        // A recorded, real non-success result: the daemon's own refusal string.
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::fixture("torrent-add-refused.json")),
+        )
         .mount(&server)
         .await;
 
@@ -170,9 +185,17 @@ async fn only_the_success_result_is_success() {
 
 #[tokio::test]
 async fn a_duplicate_torrent_result_stays_visible_to_the_caller() {
+    // The legacy daemon answered with a bare non-success result and no object.
+    // That shape is a permutation of the recorded duplicate reply: the same
+    // success envelope with the result string rewritten and the object moved
+    // out. The transport must keep it visible rather than flatten it to success.
+    let mut legacy = common::fixture("torrent-add-duplicate.json");
+    legacy["result"] = json!("torrent-duplicate");
+    legacy["arguments"] = json!({});
+
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("torrent-duplicate")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(legacy))
         .mount(&server)
         .await;
 
@@ -186,13 +209,22 @@ async fn a_duplicate_torrent_result_stays_visible_to_the_caller() {
         .expect("transport");
     assert_eq!(reply.result, "torrent-duplicate");
     assert!(!reply.is_success());
+    assert!(is_duplicate(&reply.result, &reply.arguments));
 }
 
 #[tokio::test]
 async fn a_missing_version_is_reported() {
+    // The recorded session-get with its version removed: a success reply that
+    // still cannot prove which daemon answered.
+    let mut without_version = common::fixture("session-get.json");
+    without_version["arguments"]
+        .as_object_mut()
+        .expect("arguments object")
+        .remove("version");
+
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(success_body("success")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(without_version))
         .mount(&server)
         .await;
 
@@ -289,10 +321,7 @@ async fn an_unusable_host_maps_to_address() {
 async fn credentials_are_sent_as_http_basic() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "version": "4.0.5" }
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(common::fixture("session-get.json")))
         .mount(&server)
         .await;
 
@@ -537,12 +566,14 @@ fn options_with_follow_up() -> UploadOptions {
 async fn a_plain_add_is_one_post_and_reports_the_new_id() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "torrent-added": { "id": 9, "hashString": "abc" } }
-        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::fixture("torrent-add-added.json")),
+        )
         .mount(&server)
         .await;
+    let expected_id = common::fixture("torrent-add-added.json")["arguments"]["torrent-added"]["id"]
+        .as_i64()
+        .expect("the recorded reply carries an id");
 
     let client = RpcClient::new(&profile_for(&server), None).expect("client");
     let source = TorrentSource::Magnet("magnet:?xt=urn:btih:abc".to_string());
@@ -554,7 +585,7 @@ async fn a_plain_add_is_one_post_and_reports_the_new_id() {
         .expect("add");
 
     assert!(reply.is_success());
-    assert_eq!(added_torrent_id(&reply.arguments), Some(9));
+    assert_eq!(added_torrent_id(&reply.arguments), Some(expected_id));
     let sent = server.received_requests().await.expect("requests");
     assert_eq!(sent.len(), 1);
     let body: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
@@ -570,14 +601,7 @@ async fn a_plain_add_is_one_post_and_reports_the_new_id() {
 #[tokio::test]
 async fn an_add_with_options_sends_the_follow_up_set_second() {
     let server = MockServer::start().await;
-    let (sent, step) = add_requests(
-        &server,
-        json!({
-            "result": "success",
-            "arguments": { "torrent-added": { "id": 9, "hashString": "abc" } }
-        }),
-    )
-    .await;
+    let (sent, step) = add_requests(&server, common::fixture("torrent-add-added.json")).await;
 
     assert!(
         matches!(step, AddStep::FollowUp(_)),
@@ -589,7 +613,10 @@ async fn an_add_with_options_sends_the_follow_up_set_second() {
     let follow: serde_json::Value = serde_json::from_slice(&sent[1].body).expect("json");
     assert_eq!(follow["method"], json!("torrent-set"));
     // The follow-up addresses the numeric id the daemon just reported.
-    assert_eq!(follow["arguments"]["ids"], json!([9]));
+    let expected_id = common::fixture("torrent-add-added.json")["arguments"]["torrent-added"]["id"]
+        .as_i64()
+        .expect("the recorded reply carries an id");
+    assert_eq!(follow["arguments"]["ids"], json!([expected_id]));
     assert_eq!(follow["arguments"]["peer-limit"], json!(50));
     assert_eq!(follow["arguments"]["sequentialDownload"], json!(true));
     assert_eq!(follow["arguments"]["sequential_download"], json!(true));
@@ -598,24 +625,26 @@ async fn an_add_with_options_sends_the_follow_up_set_second() {
 #[tokio::test]
 async fn a_duplicate_add_never_triggers_a_follow_up() {
     let server = MockServer::start().await;
-    let (sent, step) = add_requests(
-        &server,
-        json!({
-            "result": "duplicate",
-            "arguments": { "torrent-duplicate": { "id": 9, "hashString": "abc" } }
-        }),
-    )
-    .await;
+    let (sent, step) = add_requests(&server, common::fixture("torrent-add-duplicate.json")).await;
 
-    // "duplicate" is its own outcome, never the success result.
+    // A real Transmission 3.00 duplicate is result=success with a
+    // torrent-duplicate object, never the success result alone.
     assert_eq!(step, AddStep::Duplicate);
     assert_eq!(sent.len(), 1, "no follow-up for a duplicate");
 }
 
 #[tokio::test]
 async fn a_successful_add_without_an_id_is_reported_as_missing() {
+    // The recorded successful reply with its torrent-added object removed: a
+    // success that still cannot address the follow-up.
+    let mut without_id = common::fixture("torrent-add-added.json");
+    without_id["arguments"]
+        .as_object_mut()
+        .expect("arguments object")
+        .remove("torrent-added");
+
     let server = MockServer::start().await;
-    let (sent, step) = add_requests(&server, json!({ "result": "success", "arguments": {} })).await;
+    let (sent, step) = add_requests(&server, without_id).await;
 
     assert_eq!(step, AddStep::MissingId);
     // The follow-up is never sent when the id is unknown.
@@ -630,10 +659,7 @@ async fn a_successful_add_without_an_id_is_reported_as_missing() {
 async fn the_info_request_carries_the_slim_fields_plus_the_documented_additions() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "torrents": [] }
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
         .mount(&server)
         .await;
 
@@ -670,10 +696,7 @@ async fn the_info_request_carries_the_slim_fields_plus_the_documented_additions(
 async fn the_files_peers_and_trackers_views_each_ask_for_their_own_fields() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "torrents": [] }
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
         .mount(&server)
         .await;
 
@@ -884,10 +907,7 @@ fn the_slim_list_fields_never_ask_for_pieces_or_peers() {
 async fn both_routine_list_polls_ask_only_for_the_slim_fields() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "version": "4.0.5", "torrents": [] }
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
         .mount(&server)
         .await;
 
@@ -991,10 +1011,7 @@ async fn both_routine_list_polls_ask_only_for_the_slim_fields() {
 async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_deltas() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "version": "4.0.5", "torrents": [] }
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
         .mount(&server)
         .await;
 
@@ -1090,9 +1107,12 @@ async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_del
 const TORRENT: &[u8] = b"d8:announce13:http://t.co/a4:infod6:lengthi1024e4:name4:testee";
 
 /// The reply every non-`torrent-add` request gets: a version for the connect
-/// and an empty list for the polls.
+/// and an empty list for the polls. It is the recorded session-get with an empty
+/// `torrents` array added, so the daemon's own field set stays the base.
 fn session_reply() -> serde_json::Value {
-    json!({ "result": "success", "arguments": { "version": "4.0.5", "torrents": [] } })
+    let mut reply = common::fixture("session-get.json");
+    reply["arguments"]["torrents"] = json!([]);
+    reply
 }
 
 /// Connect a worker and wait for the initial full list snapshot, so the session
@@ -1158,19 +1178,18 @@ async fn a_url_the_daemon_cannot_fetch_is_downloaded_and_retried_as_metainfo() {
         .and(body_partial_json(
             json!({ "method": "torrent-add", "arguments": { "filename": url } }),
         ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "gotMetadataFromURL: http error 0: No Response",
-            "arguments": {}
-        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(common::fixture("torrent-add-url-failure.json")),
+        )
         .up_to_n_times(1)
         .mount(&daemon)
         .await;
     Mock::given(method("POST"))
         .and(body_partial_json(json!({ "method": "torrent-add" })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": { "torrent-added": { "id": 9, "hashString": "abc" } }
-        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::fixture("torrent-add-added.json")),
+        )
         .mount(&daemon)
         .await;
     Mock::given(method("POST"))
@@ -1221,10 +1240,10 @@ async fn a_url_that_serves_a_web_page_is_reported_and_never_retried() {
         .and(body_partial_json(
             json!({ "method": "torrent-add", "arguments": { "filename": url } }),
         ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "gotMetadataFromURL: http error 0: No Response",
-            "arguments": {}
-        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(common::fixture("torrent-add-url-failure.json")),
+        )
         .mount(&daemon)
         .await;
     Mock::given(method("POST"))
@@ -1255,19 +1274,22 @@ async fn a_url_that_serves_a_web_page_is_reported_and_never_retried() {
 
 #[tokio::test]
 async fn a_duplicate_add_names_the_torrent_and_is_not_a_failure() {
+    // The recorded duplicate reply; the name and hash are read back out of it
+    // rather than retyped here.
+    let duplicate = common::fixture("torrent-add-duplicate.json");
+    let name = duplicate["arguments"]["torrent-duplicate"]["name"]
+        .as_str()
+        .expect("the recorded duplicate names the torrent")
+        .to_string();
+    let hash = duplicate["arguments"]["torrent-duplicate"]["hashString"]
+        .as_str()
+        .expect("the recorded duplicate carries the hash")
+        .to_string();
+
     let daemon = MockServer::start().await;
     Mock::given(method("POST"))
         .and(body_partial_json(json!({ "method": "torrent-add" })))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "result": "success",
-            "arguments": {
-                "torrent-duplicate": {
-                    "id": 466,
-                    "name": "[TSDM] Mushoku Tensei S3 [07].mp4",
-                    "hashString": "9da9a13cec0a24e43f0dc9b314e8362e976967cc"
-                }
-            }
-        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(duplicate))
         .mount(&daemon)
         .await;
     Mock::given(method("POST"))
@@ -1277,9 +1299,7 @@ async fn a_duplicate_add_names_the_torrent_and_is_not_a_failure() {
 
     let (commands, mut events) = live_worker(&daemon, "duplicate").await;
     assert!(commands.send(Command::AddTorrent {
-        source: TorrentSource::Magnet(
-            "magnet:?xt=urn:btih:9da9a13cec0a24e43f0dc9b314e8362e976967cc".to_string(),
-        ),
+        source: TorrentSource::Magnet(format!("magnet:?xt=urn:btih:{hash}")),
         options: UploadOptions::default(),
     }));
     let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
@@ -1288,17 +1308,14 @@ async fn a_duplicate_add_names_the_torrent_and_is_not_a_failure() {
     assert_eq!(
         outcome,
         AddOutcome::Duplicate {
-            name: "[TSDM] Mushoku Tensei S3 [07].mp4".to_string(),
-            hash_string: "9da9a13cec0a24e43f0dc9b314e8362e976967cc".to_string(),
+            name: name.clone(),
+            hash_string: hash.clone(),
         }
     );
 
     let (kind, _, body) = add_notice(&outcome).expect("a duplicate is reported");
     assert_eq!(kind, NoticeKind::Warning, "a duplicate is not an error");
-    assert_eq!(
-        body,
-        "«[TSDM] Mushoku Tensei S3 [07].mp4» is already in Transmission"
-    );
+    assert_eq!(body, format!("«{name}» is already in Transmission"));
     assert_eq!(
         bodies_for(&daemon, "torrent-set").await.len(),
         0,
@@ -1308,13 +1325,17 @@ async fn a_duplicate_add_names_the_torrent_and_is_not_a_failure() {
 
 #[tokio::test]
 async fn a_refused_add_surfaces_the_daemons_own_result_string() {
-    let refusal = "invalid or corrupt torrent file";
+    // A recorded, real refusal; the string is read out of the fixture.
+    let refusal = common::fixture("torrent-add-refused.json");
+    let refusal_message = refusal["result"]
+        .as_str()
+        .expect("a result string")
+        .to_string();
+
     let daemon = MockServer::start().await;
     Mock::given(method("POST"))
         .and(body_partial_json(json!({ "method": "torrent-add" })))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({ "result": refusal, "arguments": {} })),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(refusal))
         .mount(&daemon)
         .await;
     Mock::given(method("POST"))
@@ -1334,13 +1355,16 @@ async fn a_refused_add_surfaces_the_daemons_own_result_string() {
         outcome,
         AddOutcome::Failed {
             kind: ErrorKind::Response,
-            message: refusal.to_string(),
+            message: refusal_message.clone(),
         }
     );
 
     let (kind, _, body) = add_notice(&outcome).expect("a refusal is reported");
     assert_eq!(kind, NoticeKind::Error);
-    assert_eq!(body, refusal, "the daemon's own words reach the notice");
+    assert_eq!(
+        body, refusal_message,
+        "the daemon's own words reach the notice"
+    );
 }
 
 /// An add with no live server is parked in `pending_magnet` (FR-126) *and* made

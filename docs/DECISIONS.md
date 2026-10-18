@@ -806,3 +806,56 @@ so they scroll; the 96px keeps the box above the window bottom for the action
 bar's offset. The horizontal edge is not a concern for them: the action bar
 starts after the sidebar, so the 220px menu cannot reach the right edge at the
 800px minimum window width.
+
+## 2026-10-18 - A body that claims to be "what Transmission sends" comes from a recorded fixture, never from hand (FR-145; tests)
+
+The integration tests asserted against JSON bodies written by hand inside the
+test files. That is fine while the shapes are right and silently wrong the
+moment the daemon's shape differs from what the test author believed: the test
+then passes against a fiction while the live daemon fails. The assumptions that
+matter most to correctness had no recorded proof - the duplicate reply (a
+`torrent-duplicate` object under `result: "success"`, not a `duplicate`
+result), the `gotMetadataFromURL` refusal the app-side fetch fallback keys off,
+the session/`rpc-version` read path, and the added reply the follow-up
+`torrent-set` needs an id from.
+
+`tests/fixtures/` now holds six replies recorded from a real daemon by the new
+`scripts/capture_fixtures.sh`, with `tests/fixtures/PROVENANCE.md` recording the
+daemon version (`3.00 (bb6b5a062e)`), RPC version (16), the capture date, the
+exact method and arguments per fixture, the capture command, and every
+substitution. The script is the only writer: it adds its one synthetic torrent
+paused, removes it, and snapshots the torrent count before and after (467
+before, 467 after) so nothing is left behind; re-running it and
+`git diff tests/fixtures/` shows protocol drift. User data is replaced with
+values of the same type - info hashes with `sha1("rustmission-fixture:" +
+original)`, names with one synthetic filename, announce URLs with
+`http://trackerN.example/announce`, the session id with 48 zeros - while the
+wire shape is preserved; the `version` and `rpc-version` strings are
+deliberately *not* substituted because they are the provenance. No host,
+username, password, or private-tracker passkey appears in any fixture.
+
+The rule, which now governs every test body that claims to be a daemon reply:
+**a synthetic body may only be produced by transforming a recorded fixture,
+never invented.** `tests/common/mod.rs` loads a fixture; `tests/rpc_client.rs`
+and the `tests/transmission_map.rs` row base parse and adjust one instead of
+retyping it. Array-shape permutations that are not protocol-critical (tracker
+and file edge cases) stay synthetic by design and are named as such, because no
+recorded body exercises a different array length. Rewiring removed no test: the
+count went from 38 to 43 in `tests/rpc_client.rs`, and every protocol-critical
+test reads the recording.
+
+The same pass added the opt-in live-daemon level the quickstart described but
+nothing implemented, replacing the never-read `TRANSMISSION_RPC_URL` gate.
+`tests/live_daemon.rs` holds four `#[ignore]`d tests, run by
+`scripts/live_tests.sh`, which sources the gitignored `.env` and runs
+`cargo test --test live_daemon -- --ignored --test-threads=1`. The level is
+documented in `docs/validation.md` and is opt-in but never a silent pass: the
+runner exits 2 and each test panics when `TRANSMISSION_HOST` is unset. The read
+path and the duplicate/URL-failure shapes are pinned against the real daemon,
+and the tests add nothing that outlives them (added paused, removed in the same
+run). It exposed one product defect, recorded as F5 in `docs/validation.md`:
+RPC 16 answers the requested `file-count` with `0` and `group` with the integer
+`0` rather than a string, so the Files column/row always show 0 and Bandwidth
+Group is blank. That is flagged, not fixed, because the remedy is a design
+change (derive the count from `files`, or drop the field) rather than a
+test-level repair.

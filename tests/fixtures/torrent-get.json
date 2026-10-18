@@ -1,0 +1,221 @@
+{
+  "arguments": {
+    "torrents": [
+      {
+        "activityDate": 1678609690,
+        "addedDate": 1678609127,
+        "bandwidthPriority": 0,
+        "corruptEver": 0,
+        "doneDate": 1678609243,
+        "downloadLimit": 100,
+        "downloadLimited": false,
+        "downloadedEver": 485818115,
+        "error": 3,
+        "errorString": "No data found! Ensure your drives are connected or use \"Set Location\". To re-download, remove the torrent and re-add it.",
+        "eta": -1,
+        "file-count": 0,
+        "group": 0,
+        "hashString": "d2d6f4fa4c0b2c9890d32240fd4257d7892f9ede",
+        "id": 1,
+        "isPrivate": false,
+        "isStalled": false,
+        "labels": [],
+        "leftUntilDone": 0,
+        "name": "[Example] Synthetic Sample [01][1080p].mkv",
+        "peersConnected": 0,
+        "peersGettingFromUs": 0,
+        "peersSendingToUs": 0,
+        "percentDone": 1,
+        "queuePosition": 0,
+        "rateDownload": 0,
+        "rateUpload": 0,
+        "recheckProgress": 0,
+        "secondsDownloading": 124,
+        "secondsSeeding": 2349,
+        "seedRatioLimit": 2,
+        "seedRatioMode": 0,
+        "startDate": 0,
+        "status": 0,
+        "totalSize": 483066190,
+        "trackers": [],
+        "uploadLimit": 100,
+        "uploadLimited": false,
+        "uploadRatio": 0.0034,
+        "uploadedEver": 1656097,
+        "downloadDir": "/downloads"
+      },
+      {
+        "activityDate": 1680676831,
+        "addedDate": 1680628537,
+        "bandwidthPriority": 0,
+        "corruptEver": 0,
+        "doneDate": 1680628687,
+        "downloadLimit": 100,
+        "downloadLimited": false,
+        "downloadedEver": 909151430,
+        "error": 3,
+        "errorString": "No data found! Ensure your drives are connected or use \"Set Location\". To re-download, remove the torrent and re-add it.",
+        "eta": -1,
+        "file-count": 0,
+        "group": 0,
+        "hashString": "254b2a5f66415819bb8e3057647ef2fd4894045d",
+        "id": 13,
+        "isPrivate": false,
+        "isStalled": false,
+        "labels": [],
+        "leftUntilDone": 0,
+        "name": "[Example] Synthetic Sample [01][1080p].mkv",
+        "peersConnected": 0,
+        "peersGettingFromUs": 0,
+        "peersSendingToUs": 0,
+        "percentDone": 1,
+        "queuePosition": 12,
+        "rateDownload": 0,
+        "rateUpload": 0,
+        "recheckProgress": 0,
+        "secondsDownloading": 168,
+        "secondsSeeding": 54667,
+        "seedRatioLimit": 2,
+        "seedRatioMode": 0,
+        "startDate": 0,
+        "status": 0,
+        "totalSize": 902253679,
+        "trackers": [
+          {
+            "announce": "http://tracker0.example/announce",
+            "id": 0,
+            "scrape": "http://tracker0.example/scrape",
+            "tier": 0
+          },
+          {
+            "announce": "http://tracker1.example/announce",
+            "id": 1,
+            "scrape": "http://tracker1.example/scrape",
+            "tier": 1
+          },
+          {
+            "announce": "http://tracker2.example/announce",
+            "id": 2,
+            "scrape": "http://tracker2.example/scrape",
+            "tier": 2
+          },
+          {
+            "announce": "http://tracker3.example/announce",
+            "id": 3,
+            "scrape": "http://tracker3.example/scrape",
+            "tier": 3
+          },
+          {
+            "announce": "http://tracker4.example/announce",
+            "id": 4,
+            "scrape": "http://tracker4.example/scrape",
+            "tier": 4
+          },
+          {
+            "announce": "http://tracker5.example/announce",
+            "id": 5,
+            "scrape": "http://tracker5.example/scrape",
+            "tier": 5
+          },
+          {
+            "announce": "http://tracker6.example/announce",
+            "id": 6,
+            "scrape": "http://tracker6.example/scrape",
+            "tier": 6
+          },
+          {
+            "announce": "http://tracker7.example/announce",
+            "id": 7,
+            "scrape": "http://tracker7.example/scrape",
+            "tier": 7
+          },
+          {
+            "announce": "http://tracker8.example/announce",
+            "id": 8,
+            "scrape": "http://tracker8.example/scrape",
+            "tier": 8
+          },
+          {
+            "announce": "http://tracker9.example/announce",
+            "id": 9,
+            "scrape": "http://tracker9.example/scrape",
+            "tier": 9
+          },
+          {
+            "announce": "http://tracker10.example/announce",
+            "id": 10,
+            "scrape": "http://tracker10.example/scrape",
+            "tier": 10
+          },
+          {
+            "announce": "http://tracker11.example/announce",
+            "id": 11,
+            "scrape": "http://tracker11.example/scrape",
+            "tier": 11
+          },
+          {
+            "announce": "http://tracker12.example/announce",
+            "id": 12,
+            "scrape": "http://tracker12.example/scrape",
+            "tier": 12
+          },
+          {
+            "announce": "http://tracker13.example/announce",
+            "id": 13,
+            "scrape": "http://tracker13.example/scrape",
+            "tier": 13
+          }
+        ],
+        "uploadLimit": 100,
+        "uploadLimited": false,
+        "uploadRatio": 1.5751,
+        "uploadedEver": 1432012438,
+        "downloadDir": "/downloads"
+      },
+      {
+        "activityDate": 1709394058,
+        "addedDate": 1709393767,
+        "bandwidthPriority": 0,
+        "corruptEver": 0,
+        "doneDate": 0,
+        "downloadLimit": 100,
+        "downloadLimited": false,
+        "downloadedEver": 99667,
+        "error": 3,
+        "errorString": "No data found! Ensure your drives are connected or use \"Set Location\". To re-download, remove the torrent and re-add it.",
+        "eta": -1,
+        "file-count": 0,
+        "group": 0,
+        "hashString": "b41b20e9bf488cc28aa2d1f8c09be652fad70f1e",
+        "id": 121,
+        "isPrivate": false,
+        "isStalled": false,
+        "labels": [],
+        "leftUntilDone": 11377165649,
+        "name": "[Example] Synthetic Sample [01][1080p].mkv",
+        "peersConnected": 0,
+        "peersGettingFromUs": 0,
+        "peersSendingToUs": 0,
+        "percentDone": 0,
+        "queuePosition": 120,
+        "rateDownload": 0,
+        "rateUpload": 0,
+        "recheckProgress": 0,
+        "secondsDownloading": 321,
+        "secondsSeeding": 0,
+        "seedRatioLimit": 2,
+        "seedRatioMode": 0,
+        "startDate": 0,
+        "status": 0,
+        "totalSize": 11377263953,
+        "trackers": [],
+        "uploadLimit": 100,
+        "uploadLimited": false,
+        "uploadRatio": 0,
+        "uploadedEver": 0,
+        "downloadDir": "/downloads"
+      }
+    ]
+  },
+  "result": "success"
+}

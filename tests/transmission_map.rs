@@ -1,5 +1,7 @@
 //! Mapping rules (T033) - contracts/transmission-rpc.md 4-6, FR-030 - FR-036.
 
+mod common;
+
 use rustmission::transmission::map::{
     availability_percent, bytes_to_kb, file_entries, kb_to_bytes, link_kind, parse_magnet,
     parse_torrent_bytes, status_text, torrent_row, torrent_rows, tracker_id_for_url, trackers,
@@ -8,15 +10,30 @@ use rustmission::transmission::map::{
 use rustmission::transmission::types::{Bucket, StatusText, TorrentStatus};
 use serde_json::json;
 
+/// A torrent document for a mapping permutation.
+///
+/// The wire shape - every key a real `torrent-get` reply carries and its type -
+/// comes from the recorded reply in `tests/fixtures/torrent-get.json`; only the
+/// values are adjusted, so a permutation can never invent a shape the daemon
+/// does not send. `extra` overrides individual fields.
 fn row(extra: serde_json::Value) -> serde_json::Value {
-    let mut base = json!({
-        "hashString": "2de83208a51d20e9633b709b3ab31bd33b7ce9f4",
-        "id": 7,
-        "name": "Foo.Bar_[GRP]",
-        "status": 0,
-        "percentDone": 0.5,
-        "totalSize": 2048,
-    });
+    let mut base = common::fixture("torrent-get.json")["arguments"]["torrents"][0].clone();
+    {
+        let object = base.as_object_mut().expect("a torrent object");
+        object.insert(
+            "hashString".to_string(),
+            json!("2de83208a51d20e9633b709b3ab31bd33b7ce9f4"),
+        );
+        object.insert("id".to_string(), json!(7));
+        object.insert("name".to_string(), json!("Foo.Bar_[GRP]"));
+        object.insert("status".to_string(), json!(0));
+        object.insert("percentDone".to_string(), json!(0.5));
+        object.insert("totalSize".to_string(), json!(2048));
+        // The sampled torrent in the fixture carries a local error; the mapping
+        // permutations below assume a clean torrent unless they override it.
+        object.insert("error".to_string(), json!(0));
+        object.insert("errorString".to_string(), json!(""));
+    }
     if let (Some(base), Some(extra)) = (base.as_object_mut(), extra.as_object()) {
         for (key, value) in extra {
             base.insert(key.clone(), value.clone());
