@@ -5,6 +5,11 @@ Execution of every check in `specs/001-rustmission-desktop-client/quickstart.md`
 (`docs/acceptance.md` is the authority where the two differ; no difference was
 found.)
 
+An addendum dated 2026-10-18 closes the two test levels the pass left open: an
+opt-in live-daemon conformance level and fixtures with recorded provenance. It
+is the section "Test levels added on 2026-10-18" below; the 2026-10-16 tables
+are preserved unchanged as the record of that pass.
+
 - **Machine**: Mac15,10, Apple M3 Max (arm64), 36 GiB RAM, macOS 26.5.2
   (build 25F84), Python 3.9.12, `rustc 1.99.0 (b940084d7)`, `cargo 1.99.0
   (5f94df478)`.
@@ -71,6 +76,77 @@ handshake could then reach for a byte that had not arrived, fail with
 20 s (reproduced about 1 run in 5 of `cargo test --all-targets` before the fix).
 `serve_connection` now calls `set_nonblocking(false)` before any I/O; 40
 consecutive full-suite runs pass.
+
+## Test levels added on 2026-10-18: live-daemon conformance and recorded fixtures
+
+The 2026-10-16 pass exercised the RPC layer only through `wiremock`, and the
+quickstart's optional live level was gated by a `TRANSMISSION_RPC_URL`
+environment variable that no code path ever reads. Two levels now exist, and
+neither changes the hermetic default.
+
+**Opt-in live-daemon conformance.** `tests/live_daemon.rs` holds four
+`#[ignore]`d tests that speak to a real Transmission daemon. `cargo test
+--all-targets` therefore still counts them as `ignored` and never opens a
+socket. Run them with:
+
+```bash
+scripts/live_tests.sh      # sources the gitignored .env, then runs
+# cargo test --test live_daemon -- --ignored --test-threads=1
+```
+
+The runner exits 2 when `TRANSMISSION_HOST` is unset, and each test panics with
+the same message if it is run directly without the environment, so the level is
+opt-in but never a silent pass. The daemon belongs to a person: every test that
+could add a torrent adds it paused and removes anything that appeared during
+the run (`torrent-remove`, `delete-local-data: false`) before finishing, and no
+test triggers a download.
+
+| Test | What it pins against a live daemon |
+| --- | --- |
+| `session_get_reports_a_version_and_the_fields_the_worker_reads` | `RpcClient::connect` completes the 409 handshake and reads a non-empty, digit-leading `version`; `session-get` carries an integer `rpc-version` and `download-dir-free-space`. |
+| `the_slim_poll_maps_every_real_torrent_and_fields_stay_in_their_domains` | The real daemon accepts the 41-field `SLIM_FIELDS` poll; every torrent has a 40-hex `hashString`, a status in 0..=6, `percentDone` in [0,1], and the byte-counter fields as non-negative integers; `torrent_rows` maps exactly one row per torrent. |
+| `re_adding_an_existing_torrent_reports_the_real_duplicate_shape` | Re-adding an existing torrent by magnet (side-effect free) answers `result: "success"` with `arguments.torrent-duplicate`, and `is_duplicate`/`add_step`/`duplicate_torrent` recover the existing name and hash. |
+| `a_url_the_daemon_cannot_fetch_is_recognised_as_a_fetch_failure` | An unfetchable URL answers with a `gotMetadataFromURL`-prefixed result and creates nothing; `is_fetch_failure` recognises it, so the app-side fetch fallback is not dead code. |
+
+Against the live daemon (`<daemon-host>:9091`; Transmission
+`3.00 (bb6b5a062e)`, RPC version 16, 467 torrents) on 2026-10-18:
+
+```text
+Running live-daemon tests against <daemon-host>:9091
+running 4 tests
+test a_url_the_daemon_cannot_fetch_is_recognised_as_a_fetch_failure ... ok
+test re_adding_an_existing_torrent_reports_the_real_duplicate_shape ... ok
+test session_get_reports_a_version_and_the_fields_the_worker_reads ... ok
+test the_slim_poll_maps_every_real_torrent_and_fields_stay_in_their_domains ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.31s
+```
+
+The torrent count was 467 before and 467 after, so the run left nothing behind.
+
+**Recorded fixtures with provenance.** `tests/fixtures/` holds six replies
+recorded from that daemon by `scripts/capture_fixtures.sh` (re-runnable and
+diffable), with `tests/fixtures/PROVENANCE.md` naming the daemon and RPC
+versions, the capture date and command, and every substitution made to remove
+the user's library data. The script adds its one synthetic torrent paused,
+removes it, and snapshots the count before and after.
+
+The rule the fixtures enforce: a body that claims to be "what Transmission
+sends" may only be produced by transforming a recorded fixture, never invented
+by hand to match the implementation. `tests/rpc_client.rs` and the
+`tests/transmission_map.rs` row base now parse a fixture and adjust it; the
+array-shape permutations that are not protocol-critical (tracker and file edge
+cases) stay synthetic by design. The rule itself is recorded in
+`docs/DECISIONS.md` (§2026-10-18), and `tests/common/mod.rs` is the loader.
+
+`tests/rpc_client.rs` now runs 43 tests (was 38) with the duplicate, refusal,
+URL-failure, session and added-reply bodies read from the recordings; no test
+was removed. The hermetic `cargo test --all-targets` is now **182 passed, 0
+failed, 4 ignored** (lib 30, main 6, add_parse 22, budgets 1, format 11,
+live_daemon 0+4 ignored, row_window 5, rpc_client 43, scope_guard 7, settings
+26, tls 7, transmission_map 15, update_check 9). The increase in the lib and
+add_parse counts over the 2026-10-16 record comes from the fix commits
+`437efc5`/`5898419` this pass was branched from, not from the rewiring.
 
 ## M0 — App shell
 
@@ -251,6 +327,31 @@ the documented "leaves it after failure" behaviour, but the run's outcome was
 needs a daemon that returns the added torrent's id (or a mock upgrade that
 echoes one).
 
+**F5 — `file-count` is always 0 and `group` is an integer, so the Files count
+and Bandwidth Group are always blank (2026-10-18; exposed by the live level,
+not fixed).**
+Against the daemon, `torrent-get` with `["id","file-count","group","files",
+"fileStats"]` for id 1 returns a `files` array of length 1 and a `fileStats`
+array of length 1, but `"file-count": 0` and `"group": 0` — an integer, not the
+string the contract's "bandwidth group" implies. RPC 16 zero-fills these two
+requested fields; the real file list lives in `files`, which the slim poll
+deliberately never requests. Consequences in the shipped UI: the table's Files
+column (`src/ui/table.rs`, `ColumnKey::Files => row.file_count.to_string()`)
+and the Info tab's "Files" row (`src/transmission/map.rs`,
+`count_row("Files", int(document, "file-count"))`) always render `0`, and
+"Bandwidth Group" (`string(document, "group")`) is always blank because the
+value is not a string. The recorded `tests/fixtures/torrent-get.json` shows
+`file-count` 0 and `group` 0 for every sampled torrent, which is why those two
+values are the fixture's provenance note rather than a coincidence of the
+sample. This is a product mapping defect, not a live-level failure: the remedy
+is a design change (derive the count from `files` for the one torrent under the
+cursor, or stop claiming a column that RPC 16 does not populate, and stop
+reading a numeric `group` as a string), so it is flagged here rather than
+patched at the test level. Both `docs/transmission.md` and
+`contracts/transmission-rpc.md` §3 list `file-count` and `group` among the slim
+fields, so the documents' claim, and not only the code, is wrong for this
+daemon.
+
 **Residual manual steps (not failures; listed so the record is complete).**
 Each needs an interactive/packaged/live-daemon session, and each is named in
 the tables above:
@@ -299,3 +400,9 @@ Base checks: `cargo fetch`, `cargo build`, `cargo test --all-targets`
 (idle RSS) and F2 (loaded RSS); F3 (payload) additionally fails walk item 9, and
 F4 records the one branch the mock cannot reach. The MANUAL set is the
 interactive/packaged/live-daemon surface, plus `dx`-dependent window checks.
+
+The 2026-10-18 addendum adds the live-daemon level (four `#[ignore]`d tests,
+4 passed against the real daemon, 467 torrents before and after) and the
+recorded fixtures; the hermetic `cargo test --all-targets` is 182 passed / 0
+failed / 4 ignored, and the live level exposed one further product defect, F5
+(the always-zero `file-count` and the numeric `group`).
