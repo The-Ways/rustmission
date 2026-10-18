@@ -221,10 +221,12 @@ jobs:
             | macOS, Intel | `Rustmission_*_x86_64.dmg` |
             | Windows, 64-bit | `Rustmission_*_x64-setup.exe` |
 
-            The macOS builds are unsigned and not notarized, so Gatekeeper blocks
-            the first launch: right-click the app and choose **Open**, or allow it
-            under System Settings → Privacy & Security. Windows may show a
-            SmartScreen prompt for the unsigned installer.
+            The macOS builds are ad-hoc signed (not notarized), so Gatekeeper
+            blocks the first launch: open the app once with right-click → **Open**,
+            or allow it under System Settings → Privacy & Security. If macOS says
+            the app "is damaged", that is a stale download - re-download it, or
+            clear the flag with `xattr -dr com.apple.quarantine /Applications/Rustmission.app`.
+            Windows may show a SmartScreen prompt for the unsigned installer.
 
             `SHA256SUMS.txt` holds the checksum of every artefact.
           files: |

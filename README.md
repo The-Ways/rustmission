@@ -57,7 +57,8 @@ bash scripts/bundle.sh macos|windows|linux|all
 `--release`, spells out each platform's formats (`.app` + `.dmg`, one 64-bit
 NSIS `.exe`, `.deb` + AppImage), installs the `.icns` derived from
 `assets/icon.svg`, patches the macOS `.app`'s Info.plist with the `magnet:` and
-`.torrent` declarations, and rebuilds the `.dmg` from the patched `.app`.
+`.torrent` declarations, ad-hoc signs the `.app` (without which a downloaded
+copy is refused as damaged), and rebuilds the `.dmg` from the patched `.app`.
 `DRY_RUN=1 bash scripts/bundle.sh <platform>` prints the plan without running
 anything, and a bundle for a platform other than the host is refused on purpose.
 
@@ -100,10 +101,10 @@ gh workflow run release.yml -f tag=v0.1.0
 
 Use a tag that matches `Cargo.toml`: the update check
 (`src/transmission/update.rs`) only points at a release whose tag is a semver
-greater than the running build. The macOS bundles are unsigned and
-un-notarized, so Gatekeeper blocks the first launch and the user opens the app
-through the right-click → **Open** path. Linux (`.deb` + AppImage) is not part
-of the release workflow.
+greater than the running build. The macOS bundles are ad-hoc signed but not
+notarized, so Gatekeeper blocks the first launch and the user opens the app
+through the right-click → **Open** path (or System Settings → Privacy &
+Security). Linux (`.deb` + AppImage) is not part of the release workflow.
 
 ## Where settings and data live
 

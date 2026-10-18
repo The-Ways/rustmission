@@ -705,3 +705,31 @@ installer now carries the bootstrapper (~1.8 MB) and runs it silently; Windows
 only when it is missing. The value is the `WebviewInstallMode` shape the 0.7.10
 `schema.json` documents - an externally tagged enum, hence the inline table.
 
+## 2026-10-18 - The macOS bundle is ad-hoc signed, because an unsigned one is "damaged" once downloaded (T090; FR-131)
+
+`v0.1.1`'s DMGs still would not open on a second Mac: Gatekeeper said
+"Rustmission is damaged and can't be opened. You should move it to the Trash."
+That wording is the invalid-signature verdict, not the un-notarized one, and
+right-click → Open cannot override it the way it overrides the "unverified
+developer" prompt.
+
+`dx` never signs the `.app`. The Mach-O keeps the linker's ad-hoc signature,
+but the bundle has no `_CodeSignature/CodeResources`, so the bundle fails
+`codesign --verify --strict` with "code has no resources but signature
+indicates they must be present". On the machine that produced the bundle there
+is no quarantine flag and macOS never assesses it, which is why the release
+build and a local launch test both looked fine; a downloaded copy is assessed
+and refused. The same failure is present in `dx`'s own unpatched output, so it
+predates the icon and plist patch rather than being caused by it - the fix is
+independent of that patch, and an unsigned `v0.1.0` DMG fails the same way.
+Already-downloaded copies can be cleared with
+`xattr -dr com.apple.quarantine /Applications/Rustmission.app`.
+
+`scripts/bundle.sh` now runs `codesign --force --sign - <app>` after the icon
+and the two plist declarations (last, so the seal covers them) and asserts the
+outcome with `codesign --verify --strict` before the `.dmg` is rebuilt, so an
+invalid bundle fails the job instead of shipping. An ad-hoc signature is not a
+Developer ID: Gatekeeper still blocks the first launch, but with the
+overridable prompt. A real Developer ID signature plus notarization would need
+a paid Apple Developer account and the certificate as a CI secret.
+

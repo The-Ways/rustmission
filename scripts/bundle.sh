@@ -46,6 +46,16 @@
 # with the same `hdiutil create` invocation `dx` uses for it (dioxus-cli
 # 0.7.10 `src/bundler/macos.rs`), and the disk image carries the patch too.
 #
+# macOS signing: `dx` leaves the .app unsigned - the Mach-O keeps the linker's
+# ad-hoc signature, but the bundle carries no `_CodeSignature`, which macOS
+# reports as `code has no resources but signature indicates they must be
+# present`. On the machine that built it that is invisible; on a downloaded
+# copy it fails the same check under Gatekeeper and the app is refused with
+# "is damaged and can't be opened", which right-click -> Open cannot override
+# the way it overrides the "unverified developer" prompt. The branch therefore
+# re-signs the bundle ad-hoc, last, once the icon and the plist declarations
+# are in place so the seal covers them, and asserts the signature validates.
+#
 # LICENSE (FR-131) ships through `[bundle] resources`; a real run stops before
 # building if the file is missing.
 
@@ -332,6 +342,24 @@ declare_macos_handlers() {
   say "declared the magnet: scheme and .torrent documents in $plist"
 }
 
+# Ad-hoc sign the patched .app.
+#
+# See the header: `dx` ships the bundle unsigned, and a downloaded copy of an
+# unsigned bundle is reported as damaged rather than as an unidentified
+# developer. Signing last means the icon and the two plist declarations are
+# covered by the seal.
+sign_macos_app() {
+  local app="$1"
+  if ! command -v codesign >/dev/null 2>&1; then
+    die "codesign is required to ad-hoc sign the bundle and it is not on PATH; a downloaded .app would be refused as damaged"
+  fi
+  codesign --force --sign - "$app"
+  if ! codesign --verify --strict "$app" >/dev/null 2>&1; then
+    die "the ad-hoc signature on $app does not validate; Gatekeeper would refuse the downloaded .app as damaged"
+  fi
+  say "signed $app ad-hoc, and the signature validates"
+}
+
 # Rebuild the .dmg around the patched .app.
 #
 # dioxus-cli 0.7.10 bundles the .app and the .dmg in one pass and assembles
@@ -392,6 +420,7 @@ build_platform() {
         say "would run: plutil -replace/-insert CFBundleIconFile -string Rustmission.icns <Rustmission.app>/Contents/Info.plist"
         say "would run: plutil -replace/-insert CFBundleURLTypes -json '$MAGNET_URL_TYPES_JSON' <Rustmission.app>/Contents/Info.plist"
         say "would run: plutil -replace/-insert CFBundleDocumentTypes -json '$TORRENT_DOCUMENT_TYPES_JSON' <Rustmission.app>/Contents/Info.plist"
+        say "would run: codesign --force --sign - <Rustmission.app> && codesign --verify --strict <Rustmission.app>"
         say "would run: hdiutil create -volname Rustmission -srcfolder <staging: the patched Rustmission.app plus an /Applications symlink> -ov -format UDZO <the .dmg dx wrote>"
       else
         app="$(newest_macos_app)"
@@ -403,6 +432,7 @@ build_platform() {
         fi
         install_macos_icns "$app"
         declare_macos_handlers "$app"
+        sign_macos_app "$app"
         repack_macos_dmg "$app"
         list_artifacts
       fi
