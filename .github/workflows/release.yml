@@ -69,6 +69,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # `dx bundle` strips the binary with rust-objcopy, which lives in this
+          # component. The runner image usually ships it already; naming it keeps
+          # the toolchain complete if that changes.
+          components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - name: Install the Dioxus 0.7 CLI
         run: |
@@ -93,6 +98,25 @@ jobs:
         # rust-cache restores all of target/, including target/dx. Bundles from
         # a previous release would otherwise be uploaded next to the fresh ones.
         run: rm -rf target/dx
+      - name: Make rust-objcopy find libLLVM.dylib
+        # `dx bundle` strips the release binary with rust-objcopy, whose rpath
+        # `@loader_path/../lib` resolves to lib/rustlib/<host>/lib while the
+        # toolchain ships libLLVM.dylib at lib/. Without the symlink `dx bundle`
+        # aborts with "Failed to strip binary" (rust-lang/rust#164063, shipped
+        # broken in the 1.98/1.99 stable line).
+        run: |
+          set -euo pipefail
+          sysroot="$(rustc --print sysroot)"
+          host="$(rustc -vV | awk '/^host:/{print $2}')"
+          src="$sysroot/lib/libLLVM.dylib"
+          dst="$sysroot/lib/rustlib/$host/lib/libLLVM.dylib"
+          if [ -f "$src" ]; then
+            mkdir -p "$(dirname "$dst")"
+            ln -sf ../../../libLLVM.dylib "$dst"
+            ls -l "$dst"
+          else
+            echo "libLLVM.dylib is not shipped separately; rust-objcopy is statically linked and needs no help"
+          fi
       - name: Bundle macOS
         run: bash scripts/bundle.sh macos
       - uses: actions/upload-artifact@v7
