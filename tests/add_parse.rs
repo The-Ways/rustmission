@@ -3,9 +3,12 @@
 //! Nothing here touches the network: the dialog has to show a torrent's name,
 //! hash, size, trackers and files before the user decides to upload it.
 
+use rustmission::transmission::fetch::{classify, FetchOutcome};
 use rustmission::transmission::map::{
-    add_follow_up, add_request, added_torrent_id, link_kind, parse_magnet, parse_torrent_bytes,
-    unwanted_indexes, AddRequest, LinkKind, INVALID_METAINFO,
+    add_follow_up, add_metainfo_request, add_request, added_torrent_id, decode_metainfo_base64,
+    duplicate_torrent, encode_metainfo_base64, is_duplicate, is_fetch_failure, is_torrent_bytes,
+    link_kind, parse_magnet, parse_torrent_bytes, unwanted_indexes, AddRequest, LinkKind,
+    INVALID_METAINFO,
 };
 use rustmission::transmission::types::{TorrentFileEntry, TorrentSource, UploadOptions};
 use serde_json::{json, Value};
@@ -262,6 +265,79 @@ fn an_add_request_never_asks_for_a_rename_or_a_hash_skip() {
             "unexpected add argument {key}"
         );
     }
+}
+
+#[test]
+fn a_duplicate_is_recognised_from_the_object_or_the_result() {
+    // Transmission 4 answers "success" and puts a torrent-duplicate object in
+    // the arguments, carrying the existing torrent's name and hash.
+    let arguments = json!({
+        "torrent-duplicate": { "id": 466, "name": "Foo", "hashString": "abc" }
+    });
+    assert!(is_duplicate("success", &arguments));
+    assert_eq!(
+        duplicate_torrent(&arguments),
+        Some(("Foo".to_string(), "abc".to_string()))
+    );
+    // Older builds answered with a bare result and no object.
+    assert!(is_duplicate("duplicate", &json!({})));
+    assert!(is_duplicate("torrent-duplicate", &json!({})));
+    // A fresh add is not a duplicate, whatever result spelling it uses.
+    assert!(!is_duplicate(
+        "success",
+        &json!({ "torrent-added": { "id": 7 } })
+    ));
+    assert!(!is_duplicate("success", &json!({})));
+    assert_eq!(duplicate_torrent(&json!({})), None);
+}
+
+#[test]
+fn only_a_metadata_fetch_failure_asks_for_the_app_side_download() {
+    assert!(is_fetch_failure(
+        "gotMetadataFromURL: http error 0: No Response"
+    ));
+    assert!(!is_fetch_failure("invalid or corrupt torrent file"));
+    assert!(!is_fetch_failure("success"));
+    assert!(!is_fetch_failure(""));
+}
+
+#[test]
+fn the_retry_request_sends_base64_metainfo_with_the_same_options() {
+    let options = UploadOptions {
+        location: Some("/data".to_string()),
+        start_torrent: false,
+        peer_limit: Some(50),
+        ..UploadOptions::default()
+    };
+    let request = add_metainfo_request("ZDE6ZQ==", &options);
+    assert_eq!(request.method, "torrent-add");
+    assert_eq!(request.arguments["metainfo"], json!("ZDE6ZQ=="));
+    assert!(request.arguments.get("filename").is_none());
+    assert_eq!(request.arguments["download-dir"], json!("/data"));
+    assert_eq!(request.arguments["paused"], json!(true));
+    assert!(request.follow_up.is_some(), "the options still follow up");
+}
+
+#[test]
+fn metainfo_base64_round_trips_and_torrents_are_sniffed() {
+    let encoded = encode_metainfo_base64(SINGLE_FILE);
+    assert_eq!(
+        decode_metainfo_base64(&encoded).expect("decodes"),
+        SINGLE_FILE
+    );
+    assert!(is_torrent_bytes(SINGLE_FILE));
+    // The HTML page a link pointed at is not a torrent, and neither is a
+    // bencoded document without an info dictionary.
+    assert!(!is_torrent_bytes(
+        b"<!DOCTYPE html><html><body>a topic</body></html>"
+    ));
+    assert!(!is_torrent_bytes(b"d8:announce13:http://t.co/aee"));
+
+    assert_eq!(classify(SINGLE_FILE), FetchOutcome::Torrent(encoded));
+    assert_eq!(
+        classify(b"<html><body>a page</body></html>"),
+        FetchOutcome::NotATorrent
+    );
 }
 
 #[test]

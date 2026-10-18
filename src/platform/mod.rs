@@ -28,8 +28,7 @@ pub fn torrent_source_from(argument: &str) -> Option<TorrentSource> {
         return None;
     }
     let bytes = files::read_bytes(&path).ok()?;
-    use base64::Engine;
-    let metainfo_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let metainfo_base64 = crate::transmission::map::encode_metainfo_base64(&bytes);
     Some(TorrentSource::File {
         path,
         metainfo_base64,

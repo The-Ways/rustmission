@@ -212,7 +212,9 @@ Optional arguments, included only when set:
 | start torrent on | `paused: false` |
 | file selection | `files-unwanted`: indexes the user unchecked |
 
-- If the reply contains `torrent-duplicate`, error with "Could not add duplicate torrent to transmission".
+- A duplicate is either a `torrent-duplicate` object in the reply (Transmission 4 reports it with `"result": "success"`) or a `duplicate` / `torrent-duplicate` result. It is never a follow-up: tell the user, naming the torrent the object carries, that it is already in Transmission, and do not style the notice as an error.
+- When a `filename` URL add fails with `gotMetadataFromURL: ...`, the daemon could not fetch the URL. Download the URL in the application and retry with `metainfo` (base64 of the bytes) plus the same options. If the downloaded body is not a bencoded torrent, show a message that the link is a web page and that the page's magnet or `.torrent` link should be used, and send nothing further. Only this fetch failure retries; a success or a duplicate never does.
+- Any other non-`success` result is surfaced as an error containing the daemon's own `result` string.
 - If any of peer limit, sequential download, download speed, or upload speed are set, send a follow-up `torrent-set` on the numeric id from `arguments["torrent-added"].id` (also accept `torrent_added`): `peer-limit`; `sequentialDownload` **and** `sequential_download` (both, daemons differ by version); `downloadLimit` + `downloadLimited: true`; `uploadLimit` + `uploadLimited: true`.
 - If the follow-up is needed and the id is missing, error with "Transmission did not return the added torrent id".
 - When `auto_remove_torrents` is on, delete the local `.torrent` file after a **successful** file upload. Never delete a magnet. Never delete after a failure.

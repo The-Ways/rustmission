@@ -39,7 +39,7 @@ pub struct UpdateInfo {
 /// installs the provider itself; `install_default` reports an error on a
 /// second call, which is ignored, so this and the copy in `client.rs` cannot
 /// conflict.
-fn ensure_crypto_provider() {
+pub(crate) fn ensure_crypto_provider() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
         let _ = rustls::crypto::ring::default_provider().install_default();

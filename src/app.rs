@@ -11,7 +11,8 @@ use crate::platform;
 use crate::platform::magnet::{Inbox, Incoming};
 use crate::route::Route;
 use crate::state::{
-    begin_add, resolve_startup, size_attribute, theme_attribute, AppState, Modal, StartupDecision,
+    add_notice, begin_add, resolve_startup, size_attribute, theme_attribute, AppState, Modal,
+    StartupDecision,
 };
 use crate::transmission::session::{CommandSender, EventStream};
 use crate::transmission::types::{
@@ -357,10 +358,11 @@ pub fn apply_event(mut state: AppState, event: Event) {
         Event::AddFinished {
             outcome,
             source_path,
-        } => match &outcome {
-            AddOutcome::Added => {
-                let mut settings = state.settings.write();
-                let remove = settings.auto_remove_torrents;
+        } => {
+            // The local file is a deletion candidate only after a real upload
+            // and only when auto-remove is on (FR-082).
+            if matches!(outcome, AddOutcome::Added) {
+                let remove = state.settings.write().auto_remove_torrents;
                 if let Some(path) = &source_path {
                     if remove {
                         if let Err(message) = platform::files::delete_file(path) {
@@ -368,22 +370,13 @@ pub fn apply_event(mut state: AppState, event: Event) {
                         }
                     }
                 }
-                let _ = &mut settings;
             }
-            AddOutcome::Duplicate => state.notify(
-                NoticeKind::Error,
-                "Could not add torrent",
-                "Could not add duplicate torrent to transmission",
-            ),
-            AddOutcome::MissingId => state.notify(
-                NoticeKind::Error,
-                "Could not add torrent",
-                "Transmission did not return the added torrent id",
-            ),
-            AddOutcome::Failed(kind) => {
-                state.notify(NoticeKind::Error, "Could not add torrent", kind.sentence());
+            // Every other outcome is a toast; the daemon's own words carry the
+            // reason and a duplicate is never styled as a failure (FR-080).
+            if let Some((kind, title, body)) = add_notice(&outcome) {
+                state.notify(kind, title, body);
             }
-        },
+        }
         Event::FreeSpace(bytes) => state.free_space.set(Some(bytes)),
         Event::CertificateRejected {
             server_id,

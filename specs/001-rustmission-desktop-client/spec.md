@@ -93,12 +93,12 @@ A user adds torrents by dropping `.torrent` files on the window, choosing them f
 
 **Acceptance Scenarios**:
 
-1. **Given** a magnet or HTTP/HTTPS torrent URL, **When** the user adds it, **Then** the daemon receives it as a link; **Given** a `.torrent` file, **Then** the daemon receives its contents.
+1. **Given** a magnet or HTTP/HTTPS torrent URL, **When** the user adds it, **Then** the daemon receives it as a link; **Given** a `.torrent` file, **Then** the daemon receives its contents; **Given** a URL the daemon cannot fetch, **Then** the application downloads the URL and sends its contents, or, when the URL is a web page rather than a `.torrent`, shows a specific message and sends nothing further.
 2. **Given** the always-prompt preference is on, or the user invoked the advanced command, or held the platform's advanced modifier during a drop, **Then** the add dialog opens; **Otherwise** the upload starts immediately using the server's default upload options when enabled.
 3. **Given** the add dialog, **Then** it shows the display name, info hash, total size, announce URLs, and file tree parsed locally, plus save location (with saved locations), label, start toggle, sequential download, speed limits, peer limit, and per-file checkboxes.
 4. **Given** the user unchecks files, **Then** those files are sent as unwanted.
 5. **Given** the user sets a peer limit or speed limits, **Then** those options are applied after the torrent is created, and the user sees a clear error if the daemon does not report the new torrent.
-6. **Given** a torrent the daemon already has, **Then** the user sees "Could not add duplicate torrent to transmission" and no follow-up modification is sent.
+6. **Given** a torrent the daemon already has, **Then** the user sees a notice naming it that says it is already in Transmission, the notice is not an error, and no follow-up modification is sent.
 7. **Given** the auto-remove preference is on, **When** a file upload succeeds, **Then** the local `.torrent` file is deleted; **When** the upload fails or the source is a magnet, **Then** it is not deleted.
 8. **Given** the clipboard holds something that is not a magnet or HTTP/HTTPS URL, **When** the user pastes a torrent URL, **Then** a warning notice appears and no request reaches the daemon.
 9. **Given** a watched folder and a new `.torrent` file that stops growing, **Then** it is uploaded once using the same rules as a manual add, and never twice in the same session.
@@ -312,8 +312,8 @@ A user with around two thousand torrents keeps rustmission open all day and neve
 - **FR-076**: The system MUST present an add dialog with save location (including saved locations and saving the current path as a location), label, start toggle, sequential download, download and upload limits, peer limit, and a file tree with per-file selection.
 - **FR-077**: The system MUST send unchecked files as the daemon's unwanted-file index list.
 - **FR-078**: The system MUST apply the documented rules deciding when the add dialog appears: the always-prompt preference, the advanced command, and the platform's advanced modifier held during a drop.
-- **FR-079**: The system MUST use the per-server default upload options for silent adds when enabled, and otherwise start the torrent with no other overrides.
-- **FR-080**: The system MUST reject duplicate torrents with "Could not add duplicate torrent to transmission" and MUST NOT send a follow-up modification.
+- **FR-079**: The system MUST use the per-server default upload options for silent adds when enabled, and otherwise start the torrent with no other overrides. When the daemon reports that it could not fetch an HTTP/HTTPS URL, the system MUST download the URL itself and retry the add with the `.torrent` contents, and MUST show a specific message and send nothing further when the URL turns out to be a web page rather than a `.torrent`. It MUST also tell the user when an add is parked because no server is connected.
+- **FR-080**: The system MUST recognise a duplicate torrent from the daemon's reply and MUST tell the user, naming the torrent, that it is already in Transmission; the notice MUST NOT read as an error, and no follow-up modification is sent.
 - **FR-081**: The system MUST apply upload options the daemon's add call does not accept as a follow-up modification to the newly added torrent and MUST report a clear error when the daemon does not return the new torrent's identifier.
 - **FR-082**: The system MUST delete the local `.torrent` source file after a successful upload only when the auto-remove preference is on, and MUST never delete a magnet or delete the file after a failure.
 - **FR-083**: The system MUST reject clipboard content that is not a magnet or HTTP/HTTPS URL with a warning notice and MUST NOT contact the daemon.

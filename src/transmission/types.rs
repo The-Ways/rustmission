@@ -652,12 +652,29 @@ pub struct MetainfoView {
 pub enum AddOutcome {
     /// The daemon accepted the torrent; the numeric id stays inside the worker.
     Added,
-    /// The daemon replied with torrent-duplicate (FR-080).
-    Duplicate,
+    /// The daemon already holds the torrent (FR-080), naming it when the reply
+    /// carried a `torrent-duplicate` object.
+    Duplicate {
+        /// The existing torrent's display name; empty when the daemon did not
+        /// name it.
+        name: String,
+        /// The existing torrent's info hash; empty when the daemon did not
+        /// send one.
+        hash_string: String,
+    },
     /// Options required a follow-up but no id came back (FR-081).
     MissingId,
-    /// Transport or result failure (FR-082).
-    Failed(ErrorKind),
+    /// A torrent URL carried a web page rather than a `.torrent` (FR-079).
+    NotATorrent,
+    /// Transport or result failure (FR-082). The daemon's own result string is
+    /// shown verbatim; a transport failure carries an empty message and keeps
+    /// the documented sentence.
+    Failed {
+        /// The reduced kind, for logging and the fallback sentence.
+        kind: ErrorKind,
+        /// The daemon's own result string, when it refused the add.
+        message: String,
+    },
 }
 
 /// The outcome of a mutation.
