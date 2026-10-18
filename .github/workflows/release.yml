@@ -119,10 +119,19 @@ jobs:
           fi
       - name: Bundle macOS
         run: bash scripts/bundle.sh macos
+      - name: Collect the macOS packages
+        # `dx` nests the bundle under target/dx/<app>/bundle/<format>/..., so the
+        # DMGs are copied into one flat directory: the uploaded artifact, and the
+        # release job after it, then sees plain file names.
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find target/dx -type f -name '*.dmg' -exec cp {} dist/ \;
+          ls -l dist
       - uses: actions/upload-artifact@v7
         with:
           name: rustmission-macos-${{ matrix.label }}
-          path: target/dx/**/*.dmg
+          path: dist/*
           if-no-files-found: error
 
   windows:
@@ -153,12 +162,19 @@ jobs:
         run: rm -rf target/dx
       - name: Bundle Windows
         run: bash scripts/bundle.sh windows
+      - name: Collect the Windows package
+        # Only the installer is copied, not the bare application executable the
+        # NSIS bundler also leaves under target/dx; flattening matches the macOS
+        # job so the release job sees plain file names.
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find target/dx -type f -name '*-setup.exe' -exec cp {} dist/ \;
+          ls -l dist
       - uses: actions/upload-artifact@v7
         with:
           name: rustmission-windows
-          # Only the installer, not the bare application executable the NSIS
-          # bundler also leaves under target/dx.
-          path: target/dx/**/*-setup.exe
+          path: dist/*
           if-no-files-found: error
 
   release:
@@ -176,7 +192,15 @@ jobs:
         run: find artifacts -type f -print | sort
       - name: Write SHA-256 checksums
         working-directory: artifacts
-        run: sha256sum * > SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          : > SHA256SUMS.txt
+          for file in *.dmg *.exe; do
+            [ -f "$file" ] || continue
+            sha256sum "$file" >> SHA256SUMS.txt
+          done
+          test -s SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
