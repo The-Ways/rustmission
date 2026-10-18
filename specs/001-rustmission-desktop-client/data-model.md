@@ -139,7 +139,7 @@ The rename-on-add, skip-hash-check, and first/last-piece priority options are **
 
 ### 2.2 TorrentRow
 
-The compact per-torrent record the worker emits and the UI renders. One row is built from the 39 slim list fields; it holds no arrays and no raw RPC values (FR-024, FR-033).
+The compact per-torrent record the worker emits and the UI renders. One row is built from the 41 slim list fields; it holds no arrays and no raw RPC values (FR-024, FR-033).
 
 | Field | Type | Source | Notes |
 | --- | --- | --- | --- |
@@ -348,7 +348,7 @@ Persisted per server (`sort_key`, `sort_desc`).
 | `title` | `String` | e.g. "Invalid action" |
 | `body` | `String` | e.g. "The action could not be performed because the server responded with a faulty reply" |
 
-Notices stack, dismiss on click, and auto-dismiss after a short delay (FR-058). Raw daemon `result` strings go to the log, not the notice, except the duplicate-torrent message (FR-072).
+Notices stack, dismiss on click, and auto-dismiss after 6 seconds (FR-058). Raw daemon `result` strings go to the log, not the notice, except the duplicate-torrent message (FR-072).
 
 ---
 

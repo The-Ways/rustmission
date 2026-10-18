@@ -1054,3 +1054,30 @@ input, select, textarea {
 .trackers__add {
   flex: 0 1 420px; min-width: 160px;
 }
+/* ==========================================================================
+   21. Shell metric mirror and toast action (T082/T088; FR-117, FR-129).
+   The data-size / data-sidebar switches above are written for :root, but the
+   attributes live on .app-root, so they are mirrored here for the shell's
+   whole subtree. Nothing below re-declares a theme token, so section 20's
+   dark set still wins for system. The toast action is the update notice's
+   release-page button.
+   ========================================================================== */
+.app-root[data-size="small"] {
+  --fs-root: 12px; font-size: var(--fs-root);
+}
+.app-root[data-size="large"] {
+  --fs-root: 15px; font-size: var(--fs-root);
+}
+.app-root[data-sidebar="collapsed"] {
+  --sidebar-width: var(--sidebar-width-collapsed);
+}
+.toast__content {
+  flex: 1 1 auto; min-width: 0;
+}
+.toast__action {
+  flex: 0 0 auto; height: 22px; padding: 0 var(--space-3); color: var(--fg); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); font-size: var(--fs-meta); white-space: nowrap;
+}
+.toast__action:hover {
+  background: var(--hover-bg);
+}

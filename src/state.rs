@@ -17,8 +17,9 @@ use crate::persist::settings::{
 };
 use crate::transmission::session::CommandSender;
 use crate::transmission::types::{
-    Bucket, Command, ConnectionState, DetailsPayload, DetailsView, ListSnapshot, Notice,
-    NoticeKind, TorrentId, TorrentRow, TorrentSource, TrackerSummary, UploadOptions,
+    Bucket, CertificateDescription, Command, ConnectionState, DetailsPayload, DetailsView,
+    ListSnapshot, Notice, NoticeKind, TorrentId, TorrentRow, TorrentSource, TrackerSummary,
+    UploadOptions,
 };
 
 /// How many rows beyond the viewport are rendered (FR-040).
@@ -1009,21 +1010,19 @@ pub fn mark_profile_used(settings: &mut Settings, id: &str, now_unix_ms: i64) ->
     }
 }
 
-/// Remove a profile and everything that belonged to it: the keychain entry and
-/// the trusted-certificate reference with its PEM file (FR-011, constitution
-/// principle III). Returns the removed profile.
-pub fn remove_profile(
-    settings: &mut Settings,
-    id: &str,
-    secrets: &dyn crate::persist::secrets::SecretStore,
-) -> Option<ServerProfile> {
+/// Remove a profile and everything that belonged to it: the trusted-certificate
+/// reference with its PEM file (FR-011, constitution principle III). Returns the
+/// removed profile.
+///
+/// The keychain item is the worker's to delete: the caller that removes a
+/// profile sends `Command::ForgetStoredPassword`, so this module never touches
+/// secrets and a removal succeeds even when the keychain is unavailable.
+pub fn remove_profile(settings: &mut Settings, id: &str) -> Option<ServerProfile> {
     let index = settings.servers.iter().position(|server| server.id == id)?;
     let profile = settings.servers.remove(index);
-    let _ = secrets.delete(&profile.id);
     if let Some(fingerprint) = profile.certificate_fingerprint.as_deref() {
         if !fingerprint.is_empty() {
-            let path = crate::persist::settings::certs_dir().join(format!("{fingerprint}.pem"));
-            let _ = std::fs::remove_file(path);
+            let _ = crate::persist::settings::delete_certificate_file(fingerprint);
             settings
                 .certificates
                 .retain(|certificate| certificate.fingerprint_sha256 != fingerprint);
@@ -1107,6 +1106,13 @@ pub enum Modal {
         id: TorrentId,
         /// The announce URL about to go away.
         url: String,
+    },
+    /// The certificate trust prompt raised by a TLS failure (FR-017, FR-018).
+    CertificateTrust {
+        /// The server whose certificate was rejected.
+        server_id: String,
+        /// Everything the modal shows about the certificate.
+        description: CertificateDescription,
     },
 }
 

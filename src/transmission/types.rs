@@ -734,6 +734,28 @@ pub enum TorrentAction {
     },
 }
 
+/// The peer-certificate facts the trust modal shows (FR-017).
+///
+/// The certificate's DER never crosses this boundary: the worker keeps the
+/// bytes, writes the PEM, and only these six fields describe the certificate
+/// to the interface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertificateDescription {
+    /// The subject's commonName attribute (OID 2.5.4.3).
+    pub subject_common_name: String,
+    /// The issuer's commonName attribute.
+    pub issuer_common_name: String,
+    /// SHA-256 of the DER encoding, lower-case hex with no separators - it is
+    /// also the PEM's file name (FR-018).
+    pub fingerprint_sha256: String,
+    /// notBefore as a short local date.
+    pub valid_from: String,
+    /// notAfter as a short local date.
+    pub valid_to: String,
+    /// Whether the subject and issuer DER bytes are identical.
+    pub self_signed: bool,
+}
+
 /// UI → worker.
 ///
 /// `Connect` carries a whole `ServerProfile`, which makes this enum the
@@ -752,6 +774,20 @@ pub enum Command {
     },
     /// Tear the connection down and clear the table.
     Disconnect,
+    /// Trust the certificate the last `CertificateRejected` described: write
+    /// its PEM, record the fingerprint on the server, and retry the connection
+    /// exactly once with verification still on (FR-018).
+    TrustCertificate {
+        /// The server whose certificate to trust.
+        server_id: String,
+    },
+    /// Forget a removed server's stored password: the worker owns the
+    /// keychain, so the interface asks it to delete the entry instead of
+    /// touching the keychain itself (FR-008, FR-011).
+    ForgetStoredPassword {
+        /// The server whose keychain entry to delete.
+        server_id: String,
+    },
     /// Poll the list.
     Refresh {
         /// What to refresh.
@@ -879,6 +915,14 @@ pub enum Event {
         /// The daemon's message.
         message: String,
     },
+    /// A verified connection failed because of the peer certificate; the
+    /// worker holds the DER and waits for a trust decision (FR-017).
+    CertificateRejected {
+        /// The server the failed attempt was for.
+        server_id: String,
+        /// Everything the trust modal shows.
+        description: CertificateDescription,
+    },
 }
 
 /// The connection state machine (data-model.md §3.1).
@@ -934,6 +978,10 @@ impl ConnectionState {
     }
 }
 
+/// The title every update notice carries; the toast matches on it to offer the
+/// release page (FR-129, FR-130).
+pub const UPDATE_NOTICE_TITLE: &str = "Update available";
+
 /// A transient in-app notice (FR-058).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notice {
@@ -945,6 +993,24 @@ pub struct Notice {
     pub title: String,
     /// The body.
     pub body: String,
+}
+
+impl Notice {
+    /// The release page this notice offers, when it is an update notice whose
+    /// body names an http(s) URL (FR-129).
+    ///
+    /// `Notice` carries no action field of its own: it is built by
+    /// `AppState::notify` and by the worker, so every construction site would
+    /// have to spell the field out. The update body keeps its release URL as a
+    /// whitespace-delimited token and the toast reads it back here instead.
+    pub fn action_url(&self) -> Option<&str> {
+        if self.title != UPDATE_NOTICE_TITLE {
+            return None;
+        }
+        self.body
+            .split_whitespace()
+            .find(|token| token.starts_with("http://") || token.starts_with("https://"))
+    }
 }
 
 /// Notice styling.

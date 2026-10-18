@@ -1,7 +1,7 @@
 //! The one place raw Transmission documents become UI types (FR-024, FR-030, FR-033).
 //!
 //! Nothing here keeps a response around: a list poll is reduced to TorrentRow
-//! values built from the single 39-field slim constant, and a details payload is
+//! values built from the single 41-field slim constant, and a details payload is
 //! reduced to the four view shapes. The worker is the only caller.
 
 use bendy::decoding::{Decoder, FromBencode};
@@ -18,7 +18,7 @@ use crate::format::{self, SpeedUnit};
 
 /// The slim list fields a poll may request - never a heavyweight one (FR-024).
 ///
-/// The contract calls this list "39 fields" but enumerates 41 names; the names win.
+/// Matches the 41-name field list in `contracts/transmission-rpc.md` §3.
 pub const SLIM_FIELDS: &[&str] = &[
     "activityDate",
     "addedDate",

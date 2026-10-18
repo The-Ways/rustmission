@@ -120,7 +120,7 @@ Every entry resolves a Technical Context unknown or a dependency/integration cho
 
 ## R20. Recorded divergences and substitutions
 
-- **Decision**: Four divergences from the reference implementation are implemented as specified and documented in `docs/DECISIONS.md`: the slim 39-field list, `recently-active` polling with a 30-second full reconcile, keychain password storage, and the fixed `/transmission/rpc` endpoint on port 9091. Any substitution found during implementation (for example a Dioxus API that proves insufficient, or a direct `tray-icon`/`rfd` dependency) is appended there with its rationale, and the work continues rather than expanding scope.
+- **Decision**: Four divergences from the reference implementation are implemented as specified and documented in `docs/DECISIONS.md`: the slim 41-field list, `recently-active` polling with a 30-second full reconcile, keychain password storage, and the fixed `/transmission/rpc` endpoint on port 9091. Any substitution found during implementation (for example a Dioxus API that proves insufficient, or a direct `tray-icon`/`rfd` dependency) is appended there with its rationale, and the work continues rather than expanding scope.
 - **Rationale**: The constitution makes `docs/DECISIONS.md` the single place where divergence is legal, and requires that a new idea be recorded and stopped rather than implemented. Fixing the initial four entries now means later readers can distinguish intended divergence from accidental drift.
 - **Alternatives considered**: A comment in the code (rejected — not reviewable); a separate divergence document (rejected — the constitution names one file).
 

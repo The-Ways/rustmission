@@ -37,7 +37,7 @@ Read `arguments.version`. If missing or blank, fail with `ErrorKind::Response` a
 
 ## 3. Slim list fields
 
-The exact `fields` array for list polls and for `recently-active` (39 fields):
+The exact `fields` array for list polls and for `recently-active` (41 fields):
 
 ```text
 activityDate, addedDate, bandwidthPriority, corruptEver, doneDate,

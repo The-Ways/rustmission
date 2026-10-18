@@ -5,3 +5,4 @@ pub mod error;
 pub mod map;
 pub mod session;
 pub mod types;
+pub mod update;

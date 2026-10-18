@@ -9,16 +9,51 @@ title = "rustmission"
 reload_html = true
 watch_path = ["src", "assets"]
 
+# Packaging for `dx bundle` (dioxus-cli 0.7.x). The formats documented in
+# docs/desktop.md §Packaging are *not* selectable here: the 0.7.10 config
+# schema has no package-format key, `dx bundle` takes them as `--package-types`
+# flags. scripts/bundle.sh spells the documented sets out:
+#   macOS   -> --package-types macos --package-types dmg       (.app + .dmg)
+#   Windows -> --package-types nsis                           (64-bit .exe)
+#   Linux   -> --package-types deb --package-types appimage   (.deb + .AppImage)
 [bundle]
 identifier = "info.theways.rustmission"
 publisher = "theways"
-name = "rustmission"
+# `name` is not a key of the 0.7 bundler schema (unknown keys are ignored);
+# the bundled product name comes from `[application] name` above and the
+# `rustmission` binary (PascalCase "Rustmission").
 category = "Utility"
 short_description = "A lightweight desktop client for a Transmission daemon"
 long_description = "rustmission is a small, native-feeling desktop client for a single Transmission daemon. It polls a slim torrent list, renders a windowed table, and keeps credentials in the operating system keychain."
 copyright = "MIT"
+# The single icon source (FR-131). dioxus-cli 0.7.10 consumes SVG natively for
+# Linux packages only; macOS needs .icns/.png and Windows needs a .ico, and the
+# bundler has no SVG rasterizer. scripts/bundle.sh exports the macOS .icns
+# from this file; see docs/DECISIONS.md, 2026-10-16.
 icon = ["assets/icon.svg"]
-resources = ["assets/app.css"]
+# `resources` are copied into every desktop bundle by the 0.7.10 bundler:
+#   macOS  -> Contents/Resources/ inside the .app
+#   Windows NSIS/MSI -> the installation directory
+#   Linux  -> /usr/lib/Rustmission/ inside .deb and .AppImage
+# so LICENSE ships with each documented format (FR-131).
+resources = ["assets/app.css", "LICENSE"]
 
 [bundle.macos]
+# One `dx bundle` run produces both documented macOS formats: the .app is
+# built first and the .dmg packages it.
 minimum_system_version = "10.15"
+# (`bundle.macos.license` exists in the 0.7.10 schema but the macOS bundler
+# never reads it; the LICENSE travels via `resources` above.)
+
+# One Windows installer (FR-131): NSIS, the `dx bundle` default. It produces a
+# single .exe and needs no Windows-only build tooling the way MSI's WiX
+# (candle.exe/light.exe) does. scripts/bundle.sh passes
+# `--target x86_64-pc-windows-msvc` so the installer is 64-bit.
+[bundle.windows.nsis]
+# Show the repository LICENSE on the installer's license page.
+license = "LICENSE"
+
+# Linux: `dx bundle` defaults to AppImage only, so scripts/bundle.sh adds
+# `--package-types deb` explicitly. `[bundle.deb]` (depends, recommends,
+# section, desktop_template, ...) needs no overrides for rustmission, so the
+# table is intentionally left empty.

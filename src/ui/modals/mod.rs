@@ -39,5 +39,11 @@ pub fn ModalHost() -> Element {
         Some(Modal::TrackerRemove { id, url }) => {
             rsx! { TrackerRemoveDialog { id, url } }
         }
+        Some(Modal::CertificateTrust {
+            server_id,
+            description,
+        }) => {
+            rsx! { CertificateDialog { server_id, description } }
+        }
     }
 }

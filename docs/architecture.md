@@ -143,4 +143,4 @@ Duplicate add: “Could not add duplicate torrent to transmission”.
 
 ## Tests
 
-Unit-test parsing and mapping without a daemon. See `docs/acceptance.md`. Integration tests that need a daemon are optional and gated by `TRANSMISSION_RPC_URL`.
+Unit-test parsing and mapping without a daemon. See `docs/acceptance.md`.
