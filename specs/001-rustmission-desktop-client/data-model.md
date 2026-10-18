@@ -359,7 +359,7 @@ Notices stack, dismiss on click, and auto-dismiss after 6 seconds (FR-058). Raw 
 | Variant | Fields | Rules |
 | --- | --- | --- |
 | `Magnet(String)` | raw URI | Parsed for `xt` (hex or base32 info hash), `dn`, and repeated `tr`; sent as `filename` (FR-074, FR-075) |
-| `Url(String)` | http/https URL | Sent as `filename`; rejected unless the scheme is http or https |
+| `Url(String)` | http/https URL | Sent as `filename`; rejected unless the scheme is http or https. When the daemon reports it cannot fetch the URL, the application downloads it and retries with the bytes as base64 `metainfo` (FR-079) |
 | `File { path, metainfo }` | local path + parsed view + bytes | Sent as base64 `metainfo`; the local path is what `auto_remove_torrents` may delete (FR-082) |
 
 `TorrentSource::parse_clipboard(text)` accepts only `magnet:`, `http:`, or `https:` prefixes; anything else produces a warning notice and no RPC (FR-083).
@@ -373,9 +373,10 @@ What the add dialog shows before uploading: `display_name`, `info_hash`, `total_
 | Variant | Meaning | UI |
 | --- | --- | --- |
 | `Added { numeric_id }` | Daemon accepted | Follow-up `torrent-set` when options require it (FR-081) |
-| `Duplicate` | Daemon replied with `torrent-duplicate` | "Could not add duplicate torrent to transmission" (FR-080) |
+| `Duplicate { name, hash_string }` | Daemon already holds the torrent (a `torrent-duplicate` object, or a `duplicate` / `torrent-duplicate` result) | A warning naming the torrent: "«name» is already in Transmission"; no follow-up (FR-080) |
 | `MissingId` | Options required a follow-up but no id came back | "Transmission did not return the added torrent id" (FR-081) |
-| `Failed(ErrorKind)` | Transport or result failure | Documented notice; the local file is not deleted (FR-082) |
+| `NotATorrent` | A URL the daemon could not fetch downloaded a web page rather than a `.torrent` | A warning telling the user to use the page's magnet or `.torrent` link; nothing is retried (FR-079) |
+| `Failed { kind, message }` | Transport or result failure; `message` is the daemon's own result string when it refused the add | The daemon's words as an error, or the documented sentence for a transport failure; the local file is not deleted (FR-082) |
 
 ---
 

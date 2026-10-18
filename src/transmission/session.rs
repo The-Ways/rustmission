@@ -20,6 +20,7 @@ use crate::persist::secrets::{KeyringStore, SecretStore};
 use crate::persist::settings::{certs_dir, ServerProfile, SettingsStore, TlsSecurity};
 use crate::transmission::client::{self, RpcClient};
 use crate::transmission::error::{ErrorKind, RpcError};
+use crate::transmission::fetch;
 use crate::transmission::map;
 use crate::transmission::types::{
     ActionResult, AddOutcome, Command, ConnectionState, DetailsView, Event, ListSnapshot, Notice,
@@ -573,48 +574,7 @@ impl Worker {
         let source_path = source.local_path().cloned();
 
         runtime().spawn(async move {
-            let request = map::add_request(&source, &options);
-            let method = request.method.clone();
-            let arguments = request.arguments.clone();
-            let outcome = match session.client.call(&method, arguments).await {
-                Ok(reply) => {
-                    match map::add_step(&request, &reply.result, &reply.arguments) {
-                        // The daemon already has this torrent; the follow-up is
-                        // skipped and the user is told (FR-080).
-                        map::AddStep::Duplicate => AddOutcome::Duplicate,
-                        map::AddStep::FollowUp(arguments) => {
-                            if let Err(error) = session.client.call("torrent-set", arguments).await
-                            {
-                                // The torrent is already in the session, so a
-                                // failed follow-up is logged but not fatal.
-                                tracing::warn!(
-                                    "the add follow-up failed: {} ({})",
-                                    error.kind.sentence(),
-                                    error.detail
-                                );
-                            }
-                            AddOutcome::Added
-                        }
-                        map::AddStep::Done => AddOutcome::Added,
-                        // The options were asked for but the id needed to
-                        // apply them never arrived (FR-081).
-                        map::AddStep::MissingId => AddOutcome::MissingId,
-                        map::AddStep::Failed => {
-                            tracing::warn!("torrent-add failed with result {:?}", reply.result);
-                            AddOutcome::Failed(ErrorKind::Response)
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        "torrent-add failed: {} ({})",
-                        error.kind.sentence(),
-                        error.detail
-                    );
-                    AddOutcome::Failed(error.kind)
-                }
-            };
-
+            let outcome = add_outcome(&session.client, &source, &options).await;
             if current.load(Ordering::SeqCst) != session.generation {
                 return;
             }
@@ -1271,6 +1231,95 @@ pub fn refresh_interval(store: &SettingsStore) -> u64 {
 
 /// The refresh target a periodic tick uses (FR-022).
 pub const PERIODIC_TARGET: RefreshTarget = RefreshTarget::RecentlyActive;
+
+/// Add one torrent and reduce the whole handshake to an outcome (FR-077 - FR-082).
+///
+/// A URL is first offered to the daemon as a `filename`. When the daemon cannot
+/// fetch it, the URL is downloaded here and the add is retried as base64
+/// `metainfo`; a body that is not a torrent is reported and never retried. A
+/// successful or duplicate add never reaches the retry (FR-079).
+async fn add_outcome(
+    client: &RpcClient,
+    source: &TorrentSource,
+    options: &UploadOptions,
+) -> AddOutcome {
+    let request = map::add_request(source, options);
+    let outcome = send_add(client, &request).await;
+    if let (TorrentSource::Url(url), AddOutcome::Failed { message, .. }) = (source, &outcome) {
+        if map::is_fetch_failure(message) {
+            return fetch_and_retry(client, url, options).await;
+        }
+    }
+    outcome
+}
+
+/// Download a URL the daemon could not and retry the add with its bytes.
+async fn fetch_and_retry(client: &RpcClient, url: &str, options: &UploadOptions) -> AddOutcome {
+    match fetch::fetch_torrent(url).await {
+        fetch::FetchOutcome::Torrent(metainfo_base64) => {
+            let request = map::add_metainfo_request(&metainfo_base64, options);
+            send_add(client, &request).await
+        }
+        fetch::FetchOutcome::NotATorrent => AddOutcome::NotATorrent,
+        fetch::FetchOutcome::Failed(message) => AddOutcome::Failed {
+            kind: ErrorKind::Response,
+            message,
+        },
+    }
+}
+
+/// Send one `torrent-add` and, when the options ask for it, the follow-up
+/// `torrent-set` on the id the daemon just handed back (FR-079 - FR-081).
+async fn send_add(client: &RpcClient, request: &map::AddRequest) -> AddOutcome {
+    match client
+        .call(&request.method, request.arguments.clone())
+        .await
+    {
+        Ok(reply) => match map::add_step(request, &reply.result, &reply.arguments) {
+            // The daemon already has this torrent; the follow-up is skipped and
+            // the existing torrent is named for the notice (FR-080).
+            map::AddStep::Duplicate => {
+                let (name, hash_string) =
+                    map::duplicate_torrent(&reply.arguments).unwrap_or_default();
+                AddOutcome::Duplicate { name, hash_string }
+            }
+            map::AddStep::FollowUp(arguments) => {
+                if let Err(error) = client.call("torrent-set", arguments).await {
+                    // The torrent is already in the session, so a failed
+                    // follow-up is logged but not fatal.
+                    tracing::warn!(
+                        "the add follow-up failed: {} ({})",
+                        error.kind.sentence(),
+                        error.detail
+                    );
+                }
+                AddOutcome::Added
+            }
+            map::AddStep::Done => AddOutcome::Added,
+            // The options were asked for but the id needed to apply them never
+            // arrived (FR-081).
+            map::AddStep::MissingId => AddOutcome::MissingId,
+            map::AddStep::Failed => {
+                tracing::warn!("torrent-add failed with result {:?}", reply.result);
+                AddOutcome::Failed {
+                    kind: ErrorKind::Response,
+                    message: reply.result,
+                }
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "torrent-add failed: {} ({})",
+                error.kind.sentence(),
+                error.detail
+            );
+            AddOutcome::Failed {
+                kind: error.kind,
+                message: String::new(),
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

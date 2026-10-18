@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod error;
+pub mod fetch;
 pub mod map;
 pub mod session;
 pub mod types;

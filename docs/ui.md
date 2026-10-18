@@ -156,6 +156,8 @@ Dropping `.torrent` files on the window, or choosing Add Torrent, queues an uplo
 - If `always_prompt_upload_options` is on, or the user invoked the Advanced command, or they held Alt (macOS) or Shift (Windows/Linux) during the drop, open the add dialog.
 - Otherwise upload immediately with the server’s default upload options when those are enabled, else with start-torrent on and no other overrides.
 
+A magnet or an HTTP/HTTPS URL is sent to the daemon as `filename`. When the daemon reports that it could not fetch a URL (`gotMetadataFromURL: ...`), the application downloads the URL itself and retries with the bytes as base64 `metainfo`; if the URL turns out to be a web page rather than a `.torrent`, the app says so and nothing further is sent. A torrent the daemon already has is a warning naming it (“«name» is already in Transmission”), never an error, with no follow-up. Any other refusal shows the daemon’s own `result` string. With no server connected, an add is parked and a warning says the torrent is queued until the server is back.
+
 Add dialog:
 
 - Lists the files or the magnet about to be added. Parse the torrent or magnet locally so the file tree can be shown before upload. Use a small pure-Rust bencode parser. Display name, info hash, total size, announce URLs, and the file tree.

@@ -17,9 +17,9 @@ use crate::persist::settings::{
 };
 use crate::transmission::session::CommandSender;
 use crate::transmission::types::{
-    Bucket, CertificateDescription, Command, ConnectionState, DetailsPayload, DetailsView,
-    ListSnapshot, Notice, NoticeKind, TorrentId, TorrentRow, TorrentSource, TrackerSummary,
-    UploadOptions,
+    AddOutcome, Bucket, CertificateDescription, Command, ConnectionState, DetailsPayload,
+    DetailsView, ListSnapshot, Notice, NoticeKind, TorrentId, TorrentRow, TorrentSource,
+    TrackerSummary, UploadOptions,
 };
 
 /// How many rows beyond the viewport are rendered (FR-040).
@@ -926,11 +926,14 @@ pub fn begin_add(
     advanced: bool,
 ) {
     // Nothing can be added before there is a session, so the request waits as
-    // the pending argument until the connection is up (FR-126).
+    // the pending argument until the connection is up (FR-126). The wait is
+    // never silent: the user is told the torrent is queued rather than left
+    // wondering why nothing happened.
     if !state.connection.read().is_connected() {
         if let Some(argument) = source_argument(&source) {
             state.pending_magnet.set(Some(argument));
         }
+        state.notify(NoticeKind::Warning, QUEUED_TITLE, QUEUED_NOTICE);
         return;
     }
     let settings = state.settings.read().clone();
@@ -950,6 +953,60 @@ pub fn begin_add(
             source,
             options: plan.options,
         });
+    }
+}
+
+/// The title of the notice a parked add raises (FR-126).
+pub const QUEUED_TITLE: &str = "Torrent queued";
+
+/// The body of the notice a parked add raises (FR-126).
+pub const QUEUED_NOTICE: &str =
+    "No server is connected. The torrent is queued and will be added once the server is back.";
+
+/// The message shown when a torrent URL turned out to be an ordinary web page.
+pub const NOT_A_TORRENT: &str =
+    "That link is a web page, not a .torrent file. Use the page's magnet link or its .torrent download.";
+
+/// The title of every add notice that reports a genuine failure.
+const ADD_FAILED_TITLE: &str = "Could not add torrent";
+
+/// The toast an add outcome becomes, or None when it needs none (FR-058).
+///
+/// `Added` is silent - the new row is the feedback. A duplicate is a warning
+/// that names the torrent Transmission already holds, never an error, because
+/// nothing went wrong. A refused add carries the daemon's own result string,
+/// and a transport failure keeps the documented sentence (FR-080 - FR-082).
+pub fn add_notice(outcome: &AddOutcome) -> Option<(NoticeKind, &'static str, String)> {
+    match outcome {
+        AddOutcome::Added => None,
+        AddOutcome::Duplicate { name, hash_string } => {
+            let body = if !name.is_empty() {
+                format!("«{name}» is already in Transmission")
+            } else if !hash_string.is_empty() {
+                format!("{hash_string} is already in Transmission")
+            } else {
+                "This torrent is already in Transmission".to_string()
+            };
+            Some((NoticeKind::Warning, "Already in Transmission", body))
+        }
+        AddOutcome::MissingId => Some((
+            NoticeKind::Error,
+            ADD_FAILED_TITLE,
+            crate::transmission::map::MISSING_TORRENT_ID.to_string(),
+        )),
+        AddOutcome::NotATorrent => Some((
+            NoticeKind::Warning,
+            ADD_FAILED_TITLE,
+            NOT_A_TORRENT.to_string(),
+        )),
+        AddOutcome::Failed { kind, message } => {
+            let body = if message.is_empty() {
+                kind.sentence().to_string()
+            } else {
+                message.clone()
+            };
+            Some((NoticeKind::Error, ADD_FAILED_TITLE, body))
+        }
     }
 }
 

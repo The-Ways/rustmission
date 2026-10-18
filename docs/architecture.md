@@ -135,7 +135,7 @@ Map HTTP 401 and Transmission `401` to `authentication`. Map 409 only as the CSR
 
 Action failures toast: title “Invalid action”, body “The action could not be performed because the server responded with a faulty reply”. Include the Transmission `result` string in the log, not in the toast, unless it is the duplicate-torrent message.
 
-Duplicate add: “Could not add duplicate torrent to transmission”.
+Duplicate add: a warning naming the torrent, “«name» is already in Transmission”, never an error. A refused add’s notice carries the daemon’s own `result` string.
 
 ## Logging
 

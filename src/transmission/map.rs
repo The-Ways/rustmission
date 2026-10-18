@@ -1381,6 +1381,21 @@ pub fn add_request(source: &TorrentSource, options: &UploadOptions) -> AddReques
     }
 }
 
+/// The add request for metainfo this process downloaded itself (FR-079).
+///
+/// It is a `.torrent` file source in every way that matters to the daemon -
+/// base64 `metainfo` plus the same upload options - but with no local path,
+/// because there is no file on disk for `auto_remove_torrents` to delete.
+pub fn add_metainfo_request(metainfo_base64: &str, options: &UploadOptions) -> AddRequest {
+    add_request(
+        &TorrentSource::File {
+            path: std::path::PathBuf::new(),
+            metainfo_base64: metainfo_base64.to_string(),
+        },
+        options,
+    )
+}
+
 /// The follow-up `torrent-set` arguments, when the peer limit, sequential
 /// download, or either speed limit was set (FR-081).
 pub fn add_follow_up(options: &UploadOptions) -> Option<Value> {
@@ -1450,7 +1465,7 @@ pub enum AddStep {
 
 /// Read one torrent-add reply against the request that produced it.
 pub fn add_step(request: &AddRequest, result: &str, arguments: &Value) -> AddStep {
-    if result == "duplicate" {
+    if is_duplicate(result, arguments) {
         return AddStep::Duplicate;
     }
     if result != "success" {
@@ -1461,6 +1476,45 @@ pub fn add_step(request: &AddRequest, result: &str, arguments: &Value) -> AddSte
         (Some(_), None) => AddStep::MissingId,
         (None, _) => AddStep::Done,
     }
+}
+
+/// True when a torrent-add reply says the daemon already holds the torrent.
+///
+/// Transmission 4 answers `"result": "success"` and puts a `torrent-duplicate`
+/// object in the arguments; older builds replied with a `"duplicate"` (or
+/// `"torrent-duplicate"`) result instead. Both shapes are recognised so a
+/// duplicate is never mistaken for a fresh add (FR-080).
+pub fn is_duplicate(result: &str, arguments: &Value) -> bool {
+    duplicate_torrent(arguments).is_some() || matches!(result, "duplicate" | "torrent-duplicate")
+}
+
+/// The name and info hash of the torrent the daemon already holds, read from
+/// the `torrent-duplicate` object of a torrent-add reply.
+///
+/// Either field is empty when the daemon did not name it, so the notice can
+/// fall back to the other (FR-080).
+pub fn duplicate_torrent(arguments: &Value) -> Option<(String, String)> {
+    let duplicate = arguments
+        .get("torrent-duplicate")
+        .or_else(|| arguments.get("torrent_duplicate"))?;
+    let name = duplicate
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let hash_string = duplicate
+        .get("hashString")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Some((name.to_string(), hash_string.to_string()))
+}
+
+/// True when a torrent-add result says the daemon could not fetch the URL.
+///
+/// Transmission reports a failed URL fetch as `gotMetadataFromURL: ...`; that
+/// is the one refusal the application answers by downloading the URL itself
+/// (FR-079). Every other result is a real failure and is reported as it came.
+pub fn is_fetch_failure(result: &str) -> bool {
+    result.starts_with("gotMetadataFromURL")
 }
 
 /// The follow-up torrent-set body: the requested options addressed at the
@@ -1634,4 +1688,18 @@ pub fn decode_metainfo_base64(encoded: &str) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|_| INVALID_METAINFO.to_string())
+}
+
+/// Base64-encode raw `.torrent` bytes for the `metainfo` RPC argument.
+pub fn encode_metainfo_base64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// True when the bytes are a bencoded `.torrent` document (FR-079).
+///
+/// A downloaded body is only retried as `metainfo` when it reads as a torrent;
+/// the HTML page a link pointed at does not, and is reported as such.
+pub fn is_torrent_bytes(bytes: &[u8]) -> bool {
+    parse_torrent_bytes(bytes).is_ok()
 }

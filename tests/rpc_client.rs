@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use rustmission::persist::settings::{split_server_url, ServerProfile, Settings, SettingsStore};
+use rustmission::state::add_notice;
 use rustmission::transmission::client::{RpcClient, MISSING_VERSION, SESSION_HEADER};
 use rustmission::transmission::error::ErrorKind;
 use rustmission::transmission::map::{
@@ -11,13 +12,13 @@ use rustmission::transmission::map::{
     tracker_edit_request, AddStep, FILES_FIELDS, INFO_EXTRA_FIELDS, PEERS_FIELDS, SLIM_FIELDS,
     TRACKERS_FIELDS, TRACKER_LOOKUP_FIELDS, TRACKER_NOT_FOUND,
 };
-use rustmission::transmission::session::{self, EventStream};
+use rustmission::transmission::session::{self, CommandSender, EventStream};
 use rustmission::transmission::types::{
-    Command, DetailsView, Event, ListSnapshot, RefreshTarget, TorrentAction, TorrentId,
-    TorrentSource, UploadOptions,
+    AddOutcome, Command, DetailsView, Event, ListSnapshot, NoticeKind, RefreshTarget,
+    TorrentAction, TorrentId, TorrentSource, UploadOptions,
 };
 use serde_json::json;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn profile_for(server: &MockServer) -> ServerProfile {
@@ -1078,4 +1079,305 @@ async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_del
     }
     assert!(full_polls >= 1, "the full connect body is on the wire");
     assert!(recent_polls >= 1, "the recently-active body is on the wire");
+}
+
+// ---------------------------------------------------------------------------
+// URL adds the daemon cannot fetch, duplicates, and refused adds (T059, FR-079 -
+// FR-082)
+// ---------------------------------------------------------------------------
+
+/// A small, valid single-file `.torrent`.
+const TORRENT: &[u8] = b"d8:announce13:http://t.co/a4:infod6:lengthi1024e4:name4:testee";
+
+/// The reply every non-`torrent-add` request gets: a version for the connect
+/// and an empty list for the polls.
+fn session_reply() -> serde_json::Value {
+    json!({ "result": "success", "arguments": { "version": "4.0.5", "torrents": [] } })
+}
+
+/// Connect a worker and wait for the initial full list snapshot, so the session
+/// is live before a command that needs one.
+async fn live_worker(server: &MockServer, name: &str) -> (CommandSender, EventStream) {
+    let store = SettingsStore::new(
+        std::env::temp_dir().join(format!(
+            "rustmission-add-{name}-{}.json",
+            server.address().port()
+        )),
+        Settings::default(),
+    );
+    let (commands, mut events) = session::start(store);
+    assert!(
+        commands.send(Command::Connect {
+            server: profile_for(server),
+            password: None,
+        }),
+        "the worker must accept the connect command"
+    );
+    tokio::time::timeout(Duration::from_secs(10), next_list_snapshot(&mut events))
+        .await
+        .expect("the full poll after connect must arrive");
+    (commands, events)
+}
+
+/// The next add outcome, skipping connection and notice events.
+async fn next_add_outcome(events: &mut EventStream) -> AddOutcome {
+    loop {
+        if let Event::AddFinished { outcome, .. } =
+            events.recv().await.expect("the worker stays alive")
+        {
+            return outcome;
+        }
+    }
+}
+
+/// Every request body whose method is `wanted`, in arrival order.
+async fn bodies_for(server: &MockServer, wanted: &str) -> Vec<serde_json::Value> {
+    server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .map(|request| serde_json::from_slice::<serde_json::Value>(&request.body).expect("json"))
+        .filter(|body| body["method"] == json!(wanted))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_url_the_daemon_cannot_fetch_is_downloaded_and_retried_as_metainfo() {
+    // The host the URL points at serves a real `.torrent`.
+    let torrent_host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(TORRENT))
+        .mount(&torrent_host)
+        .await;
+    let url = format!("{}/a.torrent", torrent_host.uri());
+
+    // The daemon cannot fetch the URL but accepts base64 metainfo.
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({ "method": "torrent-add", "arguments": { "filename": url } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "gotMetadataFromURL: http error 0: No Response",
+            "arguments": {}
+        })))
+        .up_to_n_times(1)
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({ "method": "torrent-add" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": { "torrent-added": { "id": 9, "hashString": "abc" } }
+        })))
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "fetch").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url.clone()),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(outcome, AddOutcome::Added);
+
+    // The first attempt addressed the URL; the retry carried its bytes as
+    // base64 metainfo and the identical paused default.
+    let adds = bodies_for(&daemon, "torrent-add").await;
+    assert_eq!(adds.len(), 2, "one URL attempt plus one metainfo retry");
+    assert_eq!(adds[0]["arguments"]["filename"], json!(url));
+    assert!(adds[0]["arguments"].get("metainfo").is_none());
+    assert!(adds[1]["arguments"].get("filename").is_none());
+    assert_eq!(
+        adds[1]["arguments"]["metainfo"],
+        json!(rustmission::transmission::map::encode_metainfo_base64(
+            TORRENT
+        ))
+    );
+    assert_eq!(adds[1]["arguments"]["paused"], json!(false));
+}
+
+#[tokio::test]
+async fn a_url_that_serves_a_web_page_is_reported_and_never_retried() {
+    let page_host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("<!DOCTYPE html><html><body>a topic</body></html>"),
+        )
+        .mount(&page_host)
+        .await;
+    let url = format!("{}/topics/view/728532.html", page_host.uri());
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({ "method": "torrent-add", "arguments": { "filename": url } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "gotMetadataFromURL: http error 0: No Response",
+            "arguments": {}
+        })))
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "page").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(outcome, AddOutcome::NotATorrent);
+
+    // The user is told exactly what the link was, and nothing else is sent.
+    let (kind, _, body) = add_notice(&outcome).expect("a web page is reported");
+    assert_eq!(kind, NoticeKind::Warning);
+    assert_eq!(body, rustmission::state::NOT_A_TORRENT);
+    assert_eq!(
+        bodies_for(&daemon, "torrent-add").await.len(),
+        1,
+        "a web page is never retried as metainfo"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_add_names_the_torrent_and_is_not_a_failure() {
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({ "method": "torrent-add" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "result": "success",
+            "arguments": {
+                "torrent-duplicate": {
+                    "id": 466,
+                    "name": "[TSDM] Mushoku Tensei S3 [07].mp4",
+                    "hashString": "9da9a13cec0a24e43f0dc9b314e8362e976967cc"
+                }
+            }
+        })))
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "duplicate").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Magnet(
+            "magnet:?xt=urn:btih:9da9a13cec0a24e43f0dc9b314e8362e976967cc".to_string(),
+        ),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(
+        outcome,
+        AddOutcome::Duplicate {
+            name: "[TSDM] Mushoku Tensei S3 [07].mp4".to_string(),
+            hash_string: "9da9a13cec0a24e43f0dc9b314e8362e976967cc".to_string(),
+        }
+    );
+
+    let (kind, _, body) = add_notice(&outcome).expect("a duplicate is reported");
+    assert_eq!(kind, NoticeKind::Warning, "a duplicate is not an error");
+    assert_eq!(
+        body,
+        "«[TSDM] Mushoku Tensei S3 [07].mp4» is already in Transmission"
+    );
+    assert_eq!(
+        bodies_for(&daemon, "torrent-set").await.len(),
+        0,
+        "a duplicate never triggers a follow-up"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_add_surfaces_the_daemons_own_result_string() {
+    let refusal = "invalid or corrupt torrent file";
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({ "method": "torrent-add" })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "result": refusal, "arguments": {} })),
+        )
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "refused").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Magnet("magnet:?xt=urn:btih:abc".to_string()),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(
+        outcome,
+        AddOutcome::Failed {
+            kind: ErrorKind::Response,
+            message: refusal.to_string(),
+        }
+    );
+
+    let (kind, _, body) = add_notice(&outcome).expect("a refusal is reported");
+    assert_eq!(kind, NoticeKind::Error);
+    assert_eq!(body, refusal, "the daemon's own words reach the notice");
+}
+
+/// An add with no live server is parked in `pending_magnet` (FR-126) *and* made
+/// visible, rather than appearing to do nothing.
+///
+/// `begin_add` reads and writes `AppState`'s `Signal`s, so it runs inside a
+/// headless `VirtualDom`, the same way the budget test drives the state.
+#[test]
+fn an_add_with_no_connection_is_queued_visibly() {
+    fn root() -> dioxus::prelude::Element {
+        use dioxus::prelude::ReadableExt;
+        let mut state = rustmission::state::AppState::new(Settings::default());
+        let store = SettingsStore::new(
+            std::env::temp_dir().join("rustmission-add-disconnected.json"),
+            Settings::default(),
+        );
+        let (commands, _events) = session::start(store);
+        rustmission::state::begin_add(
+            &mut state,
+            &commands,
+            TorrentSource::Magnet("magnet:?xt=urn:btih:abc".to_string()),
+            false,
+        );
+
+        let notices = state.notices.read().clone();
+        assert_eq!(notices.len(), 1, "the queue is not silent");
+        assert_eq!(notices[0].kind, NoticeKind::Warning);
+        assert_eq!(notices[0].title, rustmission::state::QUEUED_TITLE);
+        assert_eq!(notices[0].body, rustmission::state::QUEUED_NOTICE);
+        assert_eq!(
+            state.pending_magnet.read().as_deref(),
+            Some("magnet:?xt=urn:btih:abc"),
+            "the source still waits for the connection"
+        );
+        dioxus::core::VNode::empty()
+    }
+
+    let mut dom = dioxus::core::VirtualDom::new(root);
+    dom.rebuild_in_place();
 }

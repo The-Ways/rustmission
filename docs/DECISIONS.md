@@ -733,3 +733,37 @@ Developer ID: Gatekeeper still blocks the first launch, but with the
 overridable prompt. A real Developer ID signature plus notarization would need
 a paid Apple Developer account and the certificate as a CI secret.
 
+## 2026-10-18 - The application fetches URL-born metainfo when the daemon cannot (FR-079, FR-080)
+
+`torrent-add` with a `filename` URL is the documented path and stays first: a
+daemon that can fetch the URL still resolves it. But the reported bug is a daemon
+that cannot reach the outside world, and Transmission answers every such URL add
+with `{"result": "gotMetadataFromURL: http error 0: No Response"}` whether the
+URL is a `.torrent` file or a topic page. The interface showed only the fixed
+Response sentence ("Client returned an invalid response"), so the one piece of
+information that explained the failure - the daemon's own result string - never
+reached the user.
+
+`src/transmission/fetch.rs` now downloads a URL whose add failed with a
+`gotMetadataFromURL`-prefixed result, using the same `reqwest` stack and rustls
+provider the update check already builds, with a 10 s connect timeout, a 30 s
+overall timeout, and a 16 MiB cap enforced while streaming the body. Downloaded
+bytes that parse as a bencoded torrent are added as base64 `metainfo` with the
+same upload options; anything else (an HTML page) is reported as "a web page,
+not a .torrent file" and never retried. Only a fetch failure retries, so a
+success or a duplicate cannot be turned into a second add. This is an
+application-side workaround for a daemon capability; it adds no new dependency
+(`reqwest` was already direct) and no download path beyond this one request.
+
+Two related defects were fixed with it. Transmission 4 signals a duplicate with
+`"result": "success"` and a `torrent-duplicate` object in the arguments, not the
+`duplicate` result `map::add_step` looked for, so a duplicate was silently
+reported as a fresh add; the object's `name` and `hashString` are now read and
+the notice reads "«name» is already in Transmission" as a warning, not an error.
+And an add that arrived with no session connected parked the source in
+`pending_magnet` (FR-126) with no feedback at all; it now also raises a warning
+that the torrent is queued until the server is back. A refused add's notice
+carries the daemon's own `result` string via `AddOutcome::Failed { kind, message }`,
+keeping `ErrorKind` as the vocabulary for the reduced sentence a transport
+failure still shows.
+
