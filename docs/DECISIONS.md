@@ -676,3 +676,32 @@ release whose tag is a greater semver. Nothing is code-signed or notarized:
 Gatekeeper blocks the first macOS launch, and the release body says so. Linux
 (`.deb` + AppImage) is not part of the release workflow.
 
+## 2026-10-18 - The macOS bundle script had to find dx's nested `.app`, and the Windows installer now downloads WebView2 (T090; FR-125, FR-131)
+
+Two packaging defects that only a real bundle exposes. Both are in the released
+`v0.1.0` artefacts and both are fixed for `v0.1.1`.
+
+`scripts/bundle.sh` located the finished `.app` with
+`target/dx/*/bundle/macos/*.app`. dioxus-cli 0.7.10 nests it one level deeper -
+`target/dx/<app>/bundle/macos/macos/<name>.app`, because `bundle_macos_app`
+joins `macos` onto the directory the macOS output already lives in
+(`project_out_directory()` is `.../bundle/macos`). The glob matched nothing, and
+since a miss was only a warning the run still looked successful: the DMG shipped
+without the `.icns`, without `CFBundleURLTypes` (the `magnet:` scheme, FR-125)
+and without `CFBundleDocumentTypes` (`.torrent`) - an `.app` that opens fine and
+is never handed either one. `newest_macos_app` now uses `find`, which is
+depth-agnostic (and keeps working if the bundler nests the output differently
+again), and a miss is fatal instead of a warning: the icon, the two declarations
+and the `.dmg` rebuild are the entire reason the branch exists, so a bundle that
+skips them is not releasable.
+
+`[bundle.windows]` now sets `webview_install_mode = { DownloadBootstrapper = {
+silent = true } }`. dioxus-cli 0.7.10 defaults to `OfflineInstaller`, which
+embeds the full ~150 MB WebView2 runtime installer in the NSIS `.exe`: the
+released `Rustmission_0.1.0_x64-setup.exe` was 183.6 MiB, for a ~5 MB
+application. `resolve_webview2` chooses the download from this setting, so the
+installer now carries the bootstrapper (~1.8 MB) and runs it silently; Windows
+10 and 11 already ship the WebView2 runtime, and the bootstrapper fetches it
+only when it is missing. The value is the `WebviewInstallMode` shape the 0.7.10
+`schema.json` documents - an externally tagged enum, hence the inline table.
+

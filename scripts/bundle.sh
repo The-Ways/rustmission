@@ -276,13 +276,22 @@ install_macos_icns() {
 
 # The .app the most recent `dx bundle` wrote under target/dx, or empty when
 # there is none.
+#
+# `dx` nests the packaged app as
+# target/dx/<app>/bundle/<format>/<format>/<name>.app (dioxus-cli 0.7.10
+# `bundle_macos_app` joins "macos" onto the directory the macOS output already
+# lives in), so a fixed-depth glob matched nothing and the .app silently shipped
+# without its icon or its registrations. `find` is depth-agnostic, and the
+# `*/bundle/*` path keeps the intermediate app dx also writes under
+# target/dx/<app>/release/macos/ out of the running: only the bundled .app is the
+# one the .dmg is assembled from.
 newest_macos_app() {
   local app="" candidate
-  for candidate in target/dx/*/bundle/macos/*.app; do
-    if [ -d "$candidate" ] && { [ -z "$app" ] || [ "$candidate" -nt "$app" ]; }; then
+  while IFS= read -r candidate; do
+    if [ -z "$app" ] || [ "$candidate" -nt "$app" ]; then
       app="$candidate"
     fi
-  done
+  done < <(find target/dx -type d -path '*/bundle/*' -name '*.app' -print 2>/dev/null || true)
   printf '%s' "$app"
 }
 
@@ -386,13 +395,15 @@ build_platform() {
         say "would run: hdiutil create -volname Rustmission -srcfolder <staging: the patched Rustmission.app plus an /Applications symlink> -ov -format UDZO <the .dmg dx wrote>"
       else
         app="$(newest_macos_app)"
+        # A `.app` that exists but is not patched would look fine and still
+        # never receive a magnet link or a .torrent, so a miss fails the run
+        # instead of shipping an unregistered bundle.
         if [ -z "$app" ]; then
-          warn "no .app found under target/dx; skipping the icon, the magnet:/.torrent declarations, and the .dmg rebuild"
-        else
-          install_macos_icns "$app"
-          declare_macos_handlers "$app"
-          repack_macos_dmg "$app"
+          die "no .app under target/dx after 'dx bundle'; the icon, the magnet:/.torrent declarations, and the .dmg rebuild would all be skipped, and the bundle is not releasable"
         fi
+        install_macos_icns "$app"
+        declare_macos_handlers "$app"
+        repack_macos_dmg "$app"
         list_artifacts
       fi
       ;;
