@@ -657,6 +657,15 @@ fresh ones, because the artefact name carries the version. And the Windows
 upload matches `*-setup.exe`, because the NSIS bundler also leaves the bare
 application executable under `target/dx`.
 
+A third, macOS-only detail surfaced on the first real run: `dx bundle` strips the
+release binary with `rust-objcopy`, which since 1.98 links `libLLVM.dylib`
+dynamically while its rpath is `@loader_path/../lib`, and the toolchain ships the
+dylib at `lib/libLLVM.dylib` rather than `lib/rustlib/<host>/lib/`. `dyld` then
+aborts the strip and `dx` fails the whole bundle with "Failed to strip binary"
+(rust-lang/rust#164063). `rustc`'s own strip would only warn, but `dx` bails, so
+the release job symlinks `libLLVM.dylib` into place before bundling. Both macOS
+architectures hit it; the Windows strip is unaffected.
+
 The workflow runs on a `v*` tag push or by hand
 (`gh workflow run release.yml -f tag=v0.1.0`, which creates the tag from the
 commit it builds). The tag must be `Cargo.toml`'s version with a `v` prefix,
