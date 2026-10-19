@@ -1,6 +1,6 @@
 [package]
 name = "rustmission"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
 rust-version = "1.76"
 description = "A lightweight desktop client for a Transmission daemon"
