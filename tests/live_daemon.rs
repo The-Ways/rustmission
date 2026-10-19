@@ -207,6 +207,107 @@ async fn the_slim_poll_maps_every_real_torrent_and_fields_stay_in_their_domains(
     }
 }
 
+/// `file-count` is not a real Transmission field: asking for it makes the
+/// daemon zero-fill an unknown name, which is exactly the defect that made the
+/// Files column always show 0. The slim poll must never ask for it.
+#[tokio::test]
+#[ignore = "requires a live Transmission daemon; run scripts/live_tests.sh"]
+async fn the_slim_fields_never_ask_for_a_field_the_daemon_zero_fills() {
+    let client = client();
+    assert!(
+        !SLIM_FIELDS.contains(&"file-count"),
+        "the slim poll must not ask for the zero-filled file-count"
+    );
+
+    let document = client
+        .request(
+            "torrent-get",
+            json!({ "fields": ["hashString", "file-count"] }),
+        )
+        .await
+        .expect("torrent-get must succeed");
+    let torrents = document["torrents"].as_array().expect("a torrents array");
+    assert!(
+        !torrents.is_empty(),
+        "the daemon holds at least one torrent"
+    );
+    for torrent in torrents {
+        assert_eq!(
+            torrent["file-count"].as_i64(),
+            Some(0),
+            "the daemon zero-fills the unknown file-count: {torrent}"
+        );
+    }
+}
+
+/// The count the app shows is the length of a real `files` array, and a slim
+/// poll without that array leaves the count unknown rather than zero.
+#[tokio::test]
+#[ignore = "requires a live Transmission daemon; run scripts/live_tests.sh"]
+async fn the_file_count_matches_the_real_files_array_length() {
+    let client = client();
+    let listing = client
+        .request("torrent-get", json!({ "fields": ["hashString"] }))
+        .await
+        .expect("torrent-get must succeed");
+    let ids: Vec<&str> = listing["torrents"]
+        .as_array()
+        .expect("a torrents array")
+        .iter()
+        .filter_map(|torrent| torrent["hashString"].as_str())
+        .take(3)
+        .collect();
+    assert!(
+        !ids.is_empty(),
+        "the daemon holds at least one torrent to count"
+    );
+
+    // The slim poll carries no `files`, so the count stays unknown.
+    let slim = client
+        .request(
+            "torrent-get",
+            json!({ "ids": ids, "fields": ["hashString"] }),
+        )
+        .await
+        .expect("the slim sample must answer");
+    for row in torrent_rows(&slim, false) {
+        assert_eq!(
+            row.file_count, None,
+            "a slim poll must not invent a count for {}",
+            row.id
+        );
+    }
+
+    // Asking for `files` yields the real count for every sampled torrent.
+    let with_files = client
+        .request(
+            "torrent-get",
+            json!({ "ids": ids, "fields": ["hashString", "files"] }),
+        )
+        .await
+        .expect("the files sample must answer");
+    let rows = torrent_rows(&with_files, false);
+    assert_eq!(rows.len(), ids.len(), "every sampled torrent maps to a row");
+    for row in &rows {
+        let torrent = with_files["torrents"]
+            .as_array()
+            .expect("a torrents array")
+            .iter()
+            .find(|torrent| torrent["hashString"] == row.id.as_str())
+            .expect("the sampled torrent");
+        let length = torrent["files"]
+            .as_array()
+            .expect("the daemon answers files with an array")
+            .len() as u32;
+        assert_eq!(
+            row.file_count,
+            Some(length),
+            "the count for {} must be the files array length",
+            row.id
+        );
+    }
+}
+
 /// The duplicate shape: re-add an existing torrent by magnet (genuinely
 /// side-effect free) and prove the app reads what the daemon actually sends.
 #[tokio::test]

@@ -677,8 +677,16 @@ async fn the_info_request_carries_the_slim_fields_plus_the_documented_additions(
     for field in SLIM_FIELDS.iter().chain(INFO_EXTRA_FIELDS.iter()) {
         assert!(fields.contains(&field.to_string()), "missing {field}");
     }
-    // The expensive per-file and per-peer arrays belong to their own views.
-    for excluded in ["files", "fileStats", "peers", "priorities", "wanted"] {
+    // The Info view asks for `files` so the Content section can derive the
+    // real file count: the daemon has no `file-count` field, so the count is
+    // the length of this array (see docs/DECISIONS.md).
+    assert!(
+        fields.contains(&"files".to_string()),
+        "the Info view derives the file count from files"
+    );
+    // The remaining expensive per-file and per-peer arrays belong to their own
+    // views.
+    for excluded in ["fileStats", "peers", "priorities", "wanted"] {
         assert!(
             !fields.contains(&excluded.to_string()),
             "the Info view must not ask for {excluded}"
@@ -1096,6 +1104,160 @@ async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_del
     }
     assert!(full_polls >= 1, "the full connect body is on the wire");
     assert!(recent_polls >= 1, "the recently-active body is on the wire");
+}
+
+/// A `torrent-get` body that asks only for `files`.
+fn asks_for_files(body: &serde_json::Value) -> bool {
+    body["method"] == json!("torrent-get") && body["arguments"]["fields"] == json!(["files"])
+}
+
+/// The file-count request bodies already on the wire.
+async fn files_request_bodies(server: &MockServer) -> Vec<serde_json::Value> {
+    bodies_for(server, "torrent-get")
+        .await
+        .into_iter()
+        .filter(asks_for_files)
+        .collect()
+}
+
+/// Wait until at least `count` file-count requests have arrived.
+async fn wait_for_files_requests(server: &MockServer, count: usize) -> Vec<serde_json::Value> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let bodies = files_request_bodies(server).await;
+            if bodies.len() >= count {
+                return bodies;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the file-count requests must arrive")
+}
+
+/// The next file-count event, skipping connection and list events.
+async fn next_file_counts(events: &mut EventStream) -> Vec<(TorrentId, Option<u32>)> {
+    loop {
+        if let Event::FileCounts { values, .. } =
+            events.recv().await.expect("the worker stays alive")
+        {
+            return values;
+        }
+    }
+}
+
+/// The visible-rows file-count request (FR-024, FR-033): it asks only for
+/// `files`, only for the ids it was handed, and at most once per reconcile.
+#[tokio::test]
+async fn file_counts_are_requested_once_per_reconcile_for_the_visible_rows() {
+    let server = MockServer::start().await;
+
+    // The count reply is the recorded slim reply, with a synthetic `files`
+    // array added per torrent - the file-array edge case the recording itself
+    // does not carry (see tests/fixtures/PROVENANCE.md).
+    let mut files_reply = common::fixture("torrent-get.json");
+    let mut expected: Vec<(String, u32)> = Vec::new();
+    for (index, torrent) in files_reply["arguments"]["torrents"]
+        .as_array_mut()
+        .expect("a torrents array")
+        .iter_mut()
+        .enumerate()
+    {
+        let count = index as u32 + 1;
+        torrent["files"] = json!((0..count)
+            .map(|file| json!({ "name": format!("file{file}") }))
+            .collect::<Vec<_>>());
+        let hash = torrent["hashString"]
+            .as_str()
+            .expect("hashString")
+            .to_string();
+        expected.push((hash, count));
+    }
+    let ids: Vec<String> = expected.iter().map(|(hash, _)| hash.clone()).collect();
+
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({ "method": "torrent-get", "arguments": { "fields": ["files"] } }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(files_reply))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&server)
+        .await;
+
+    let (commands, mut events) = live_worker(&server, "file-counts").await;
+
+    let visible: Vec<TorrentId> = ids.iter().cloned().map(TorrentId::from).collect();
+    assert!(commands.send(Command::FileCounts {
+        ids: visible.clone(),
+    }));
+
+    // One request, scoped to exactly the visible ids and asking only for files.
+    let bodies = wait_for_files_requests(&server, 1).await;
+    assert_eq!(bodies[0]["arguments"]["fields"], json!(["files"]));
+    assert_eq!(bodies[0]["arguments"]["ids"], json!(ids));
+
+    // The event carries the count derived from each `files` array.
+    let values = tokio::time::timeout(Duration::from_secs(10), next_file_counts(&mut events))
+        .await
+        .expect("a file-count event must arrive");
+    for (hash, count) in &expected {
+        let found = values
+            .iter()
+            .find(|(id, _)| id.as_str() == hash)
+            .map(|(_, value)| *value);
+        assert_eq!(found, Some(Some(*count)), "count for {hash}");
+    }
+
+    // Asking again for the same ids, or a subset of them, before a reconcile
+    // is a no-op: the cache already holds them.
+    assert!(commands.send(Command::FileCounts {
+        ids: visible.clone(),
+    }));
+    assert!(commands.send(Command::FileCounts {
+        ids: vec![TorrentId::from(ids[0].clone())],
+    }));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        files_request_bodies(&server).await.len(),
+        1,
+        "the same ids are requested at most once per reconcile"
+    );
+
+    // Only the id that was not already requested is asked for next.
+    let fresh = TorrentId::from("cccccccccccccccccccccccccccccccccccccccc");
+    assert!(commands.send(Command::FileCounts {
+        ids: vec![TorrentId::from(ids[0].clone()), fresh.clone()],
+    }));
+    let bodies = wait_for_files_requests(&server, 2).await;
+    assert_eq!(
+        bodies[1]["arguments"]["ids"],
+        json!([fresh.as_str()]),
+        "only the not-yet-requested id is sent"
+    );
+
+    // A full reconcile clears the cache, so the same id may be asked again.
+    assert!(commands.send(Command::Refresh {
+        target: RefreshTarget::Full,
+    }));
+    loop {
+        let snapshot =
+            tokio::time::timeout(Duration::from_secs(10), next_list_snapshot(&mut events))
+                .await
+                .expect("the reconcile snapshot must arrive");
+        if snapshot.full {
+            break;
+        }
+    }
+    assert!(commands.send(Command::FileCounts {
+        ids: vec![TorrentId::from(ids[0].clone())],
+    }));
+    let bodies = wait_for_files_requests(&server, 3).await;
+    assert_eq!(bodies[2]["arguments"]["ids"], json!([ids[0]]));
+
+    assert!(commands.send(Command::Disconnect));
 }
 
 // ---------------------------------------------------------------------------

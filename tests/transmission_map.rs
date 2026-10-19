@@ -2,13 +2,24 @@
 
 mod common;
 
+use rustmission::format::SpeedUnit;
 use rustmission::transmission::map::{
-    availability_percent, bytes_to_kb, file_entries, kb_to_bytes, link_kind, parse_magnet,
-    parse_torrent_bytes, status_text, torrent_row, torrent_rows, tracker_id_for_url, trackers,
-    LinkKind, COMPLETE_THRESHOLD, MAX_ETA_SECONDS,
+    availability_percent, bytes_to_kb, file_count, file_entries, info_details, kb_to_bytes,
+    link_kind, parse_magnet, parse_torrent_bytes, status_text, torrent_row, torrent_rows,
+    tracker_id_for_url, trackers, LinkKind, COMPLETE_THRESHOLD, MAX_ETA_SECONDS,
 };
 use rustmission::transmission::types::{Bucket, StatusText, TorrentStatus};
 use serde_json::json;
+
+/// The value of one row of one Info section, located by its label.
+fn info_row(document: &serde_json::Value, section: &str, label: &str) -> Option<String> {
+    info_details(document, SpeedUnit::Bytes)
+        .sections
+        .iter()
+        .find(|item| item.title == section)
+        .and_then(|item| item.rows.iter().find(|row| row.label == label))
+        .and_then(|row| row.value.clone())
+}
 
 /// A torrent document for a mapping permutation.
 ///
@@ -136,6 +147,64 @@ fn availability_is_the_share_of_pieces_a_peer_has() {
     );
     assert_eq!(availability_percent(&[json!(0), json!(0)]), Some(0.0));
     assert_eq!(availability_percent(&[]), None);
+}
+
+#[test]
+fn the_file_count_comes_from_a_real_files_array_and_is_never_a_false_zero() {
+    // A count is the length of the array a caller explicitly asked for.
+    let document = row(json!({
+        "files": [ { "name": "a" }, { "name": "b" }, { "name": "c" } ],
+    }));
+    assert_eq!(file_count(&document), Some(3));
+    assert_eq!(
+        torrent_row(&document, false).expect("row").file_count,
+        Some(3)
+    );
+
+    // A legacy `file-count` key - the field the daemon zero-fills - is ignored
+    // whatever it holds, so the count stays unknown and the cell renders blank
+    // rather than `0` (FR-033).
+    assert_eq!(file_count(&row(json!({ "file-count": 0 }))), None);
+    assert_eq!(
+        torrent_row(&row(json!({ "file-count": 7 })), false)
+            .expect("row")
+            .file_count,
+        None
+    );
+
+    // An empty array is a real zero, and is kept as one.
+    let empty = row(json!({ "files": [] }));
+    assert_eq!(file_count(&empty), Some(0));
+    assert_eq!(torrent_row(&empty, false).expect("row").file_count, Some(0));
+}
+
+#[test]
+fn the_info_files_row_derives_from_the_files_array() {
+    let with_files = row(json!({ "files": [ { "name": "a" }, { "name": "b" } ] }));
+    assert_eq!(
+        info_row(&with_files, "Content", "Files").as_deref(),
+        Some("2")
+    );
+
+    // No `files` array means the row has no value, never a false `0`.
+    let slim = row(json!({}));
+    assert_eq!(info_row(&slim, "Content", "Files"), None);
+}
+
+#[test]
+fn a_numeric_group_is_blank_not_a_number() {
+    // RPC 16 answers `group` with the integer 0, which is not a group name.
+    let numeric = row(json!({ "group": 0 }));
+    assert_eq!(torrent_row(&numeric, false).expect("row").group, "");
+    assert_eq!(info_row(&numeric, "Overview", "Bandwidth Group"), None);
+
+    // A real name is kept for both the column and the row.
+    let named = row(json!({ "group": "slow" }));
+    assert_eq!(torrent_row(&named, false).expect("row").group, "slow");
+    assert_eq!(
+        info_row(&named, "Overview", "Bandwidth Group").as_deref(),
+        Some("slow")
+    );
 }
 
 #[test]

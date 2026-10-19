@@ -1,6 +1,6 @@
 //! The types that cross the worker/UI boundary (data-model.md §2).
 //!
-//! Nothing in this module holds a raw RPC document: a row is built from the 39
+//! Nothing in this module holds a raw RPC document: a row is built from the 40
 //! slim list fields and carries no file, peer, piece, or availability arrays
 //! (FR-024).
 
@@ -289,8 +289,10 @@ pub struct TorrentRow {
     pub download_dir: String,
     /// Announce URLs, reduced to announce + sitename.
     pub trackers: Vec<TrackerSummary>,
-    /// The hyphenated RPC key file-count.
-    pub file_count: u32,
+    /// The number of files, derived from a real `files` array. None until the
+    /// visible-rows count request answers, so the cell renders blank rather
+    /// than a false zero (FR-033).
+    pub file_count: Option<u32>,
     /// The bandwidth group.
     pub group: String,
     /// -1 Low, 0 Normal, 1 High.
@@ -871,6 +873,11 @@ pub enum Command {
         /// The torrents to ask about.
         ids: Vec<TorrentId>,
     },
+    /// Request file counts for the given torrents.
+    FileCounts {
+        /// The torrents to ask about.
+        ids: Vec<TorrentId>,
+    },
     /// Ask the release feed whether a newer version exists.
     CheckForUpdates,
 }
@@ -897,6 +904,13 @@ pub enum Event {
         generation: u64,
         /// One entry per requested torrent.
         values: Vec<(TorrentId, Option<f64>)>,
+    },
+    /// File counts for visible rows.
+    FileCounts {
+        /// The generation it was produced under.
+        generation: u64,
+        /// One entry per requested torrent.
+        values: Vec<(TorrentId, Option<u32>)>,
     },
     /// A mutation finished.
     ActionFinished {

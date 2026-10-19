@@ -50,6 +50,11 @@ substituted: they are the provenance.
   Note: the RPC 16 daemon answers `file-count` and `group` with `0` for every
   torrent (unknown fields are zero-filled); the real files live in the `files`
   array, which the slim poll never requests.
+- The recording predates 2026-10-19 and still carries the zero-filled
+  `file-count` key: it is the evidence that the field is not real and that the
+  mapper ignores it. The application's slim set has since dropped `file-count`
+  (40 names), and `scripts/capture_fixtures.sh` no longer requests it, so a
+  future re-capture will drop the key and show a diff.
 
 ### `torrent-add-duplicate.json`
 - Method `torrent-add`, arguments

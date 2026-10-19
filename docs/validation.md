@@ -329,7 +329,7 @@ echoes one).
 
 **F5 — `file-count` is always 0 and `group` is an integer, so the Files count
 and Bandwidth Group are always blank (2026-10-18; exposed by the live level,
-not fixed).**
+resolved 2026-10-19).**
 Against the daemon, `torrent-get` with `["id","file-count","group","files",
 "fileStats"]` for id 1 returns a `files` array of length 1 and a `fileStats`
 array of length 1, but `"file-count": 0` and `"group": 0` — an integer, not the
@@ -351,6 +351,23 @@ patched at the test level. Both `docs/transmission.md` and
 `contracts/transmission-rpc.md` §3 list `file-count` and `group` among the slim
 fields, so the documents' claim, and not only the code, is wrong for this
 daemon.
+
+**Resolved (2026-10-19).** The slim poll no longer asks for `file-count` (40
+fields, `src/transmission/map.rs::SLIM_FIELDS`) and the count is the length of a
+real `files` array (`map::file_count`). The Files column and the Info Content
+row fetch `files` lazily, for the visible page only and once per reconcile, on
+the same generation-guarded path as availability; until the count arrives the
+cell is blank, never `0`, and sorting treats it as blank. `group` is read only
+as a string, so the numeric `0` renders blank in both the Group column and the
+Info Bandwidth Group row. Evidence against the same daemon: the two new live
+tests `the_slim_fields_never_ask_for_a_field_the_daemon_zero_fills` (asking for
+`file-count` still returns `0`) and
+`the_file_count_matches_the_real_files_array_length` (the mapped count equals
+the `files` array length) pass; a direct sample of the first torrent returned
+`file-count: 0`, `group: 0` (an integer) and a `files` array of length 1. Full
+live run: 6 passed / 0 failed. Hermetic tests pin the mapper, the blank Files
+cell, the Info Files row, the numeric-`group` blank, the visible-rows request
+scope and once-per-reconcile cache, and the sorting/filtering rules.
 
 **Residual manual steps (not failures; listed so the record is complete).**
 Each needs an interactive/packaged/live-daemon session, and each is named in
@@ -406,3 +423,9 @@ The 2026-10-18 addendum adds the live-daemon level (four `#[ignore]`d tests,
 recorded fixtures; the hermetic `cargo test --all-targets` is 182 passed / 0
 failed / 4 ignored, and the live level exposed one further product defect, F5
 (the always-zero `file-count` and the numeric `group`).
+
+The 2026-10-19 fix resolves F5. The live level grows to six `#[ignore]`d tests
+(6 passed against the real daemon; torrent counts unchanged before and after
+each), the hermetic suite passes with the new mapper, cell, sorting, and
+worker-scope tests, and `docs/DECISIONS.md` records the count derivation and the
+one recorded divergence from FR-090.

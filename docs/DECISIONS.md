@@ -35,12 +35,13 @@ process.
 ## 4. The slim list field count
 
 `contracts/transmission-rpc.md` §3 enumerates the slim list field set; it
-holds 41 names, and `src/transmission/map.rs` sends all 41 (`activityDate`
+holds 40 names, and `src/transmission/map.rs` sends all 40 (`activityDate`
 through `uploadRatio`, including `downloadLimit`, `downloadLimited`,
 `uploadLimit`, and `uploadLimited`). No heavyweight field (`files`,
 `fileStats`, `peers`, `pieces`, `availability`, `priorities`, `wanted`,
 `trackerStats`, `magnetLink`, `comment`, `webseeds`) is ever added to a list
-poll (FR-024).
+poll (FR-024). The set originally held 41 names; `file-count` was removed by
+the 2026-10-19 entry below, which is why the count here is 40.
 
 ## 5. The stylesheet is embedded, not resolved through `asset!`
 
@@ -859,3 +860,54 @@ RPC 16 answers the requested `file-count` with `0` and `group` with the integer
 Group is blank. That is flagged, not fixed, because the remedy is a design
 change (derive the count from `files`, or drop the field) rather than a
 test-level repair.
+
+## 2026-10-19 - The file count is a `files` array length; the slim poll drops `file-count` (FR-024, FR-033; F5)
+
+F5 in `docs/validation.md` recorded that RPC 16 answers a requested
+`file-count` with `0` (Transmission has no such field and silently zero-fills an
+unknown name) and `group` with the integer `0`. The slim list poll therefore
+asked for a field that can only ever read `0`, and the UI showed that `0`; the
+fix removes the field and derives the count from real data.
+
+`"file-count"` is gone from `SLIM_FIELDS` (40 names now) and is never asked for
+again. The count is a real `files` array length: `map::file_count` returns
+`Some(len)` for a document that carries the array and `None` otherwise, and
+`TorrentRow::file_count` is now `Option<u32>`. A `None` renders blank and sorts
+as blank - never `0` - so a count that has not arrived yet cannot be mistaken
+for "no files".
+
+`files` is a heavyweight array, so it is not put on the list poll. The count is
+fetched for the visible rows only, exactly like `availability`: a new
+`Command::FileCounts` / `Event::FileCounts` pair, a `file_counts` requested-set
+that is cleared on every full reconcile (so each visible row is asked for at
+most once per reconcile), the same generation guard, and a
+`request_file_counts` that sends `fields: ["files"]` and `ids: [<visible>]`.
+`AppState::apply_snapshot` preserves an existing row's `file_count` when a slim
+delta replaces the row, because the slim poll carries no `files` and would
+otherwise wipe the count every poll interval. The table's Files column requests
+the counts for its virtual window through the same `use_effect` shape as the
+availability column.
+
+The Info view's Content section needs the count too. `"files"` is added to
+`INFO_EXTRA_FIELDS` (28 names) and the Files row is
+`map::file_count(document)` rather than a `file-count` read. That is a
+deliberate, recorded divergence from FR-090's "the Info view MUST NOT request
+file data": the Content row cannot be correct without the array length, and
+`availability` - another heavyweight piece array - is already in the same extra
+set. FR-090's text is left untouched; `contracts/transmission-rpc.md` §7 and
+`docs/transmission.md` record the divergence, and the hermetic
+`the_info_request_carries_the_slim_fields_plus_the_documented_additions` test
+asserts `files` is requested while `fileStats`, `peers`, `priorities`, and
+`wanted` still are not.
+
+`group` is unchanged in type (`String`) and read only through the string
+accessors, which already yield an empty string for a non-string value; the
+numeric `0` therefore renders blank in both the Group column and the Info
+Bandwidth Group row. Tests pin the blank, the count derivation, the blank cell
+and Info row, the sorting/filtering of an unknown count, and the visible-rows
+request scope and once-per-reconcile cache. The live level grows to six tests:
+`the_slim_fields_never_ask_for_a_field_the_daemon_zero_fills` (asking for
+`file-count` still returns `0`) and
+`the_file_count_matches_the_real_files_array_length` (the mapped count equals
+the `files` array length); both pass, and the level still adds nothing that
+outlives it.

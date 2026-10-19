@@ -37,12 +37,12 @@ Read `arguments.version`. If missing or blank, fail with `ErrorKind::Response` a
 
 ## 3. Slim list fields
 
-The exact `fields` array for list polls and for `recently-active` (41 fields):
+The exact `fields` array for list polls and for `recently-active` (40 fields):
 
 ```text
 activityDate, addedDate, bandwidthPriority, corruptEver, doneDate,
 downloadDir, downloadedEver, downloadLimit, downloadLimited,
-error, errorString, eta, file-count, group, hashString, id,
+error, errorString, eta, group, hashString, id,
 isPrivate, isStalled, labels, leftUntilDone, name,
 peersConnected, peersGettingFromUs, peersSendingToUs,
 percentDone, queuePosition, rateDownload, rateUpload, recheckProgress,
@@ -55,9 +55,13 @@ uploadLimit, uploadLimited, uploadRatio
 
 **Never requested on a list poll**: `files`, `fileStats`, `peers`, `pieces`, `availability`, `priorities`, `wanted`, `trackerStats`, `magnetLink`, `comment`, `webseeds`.
 
+There is no `file-count` field: Transmission has none and silently zero-fills an unknown name, so the file count is the length of a real `files` array instead.
+
 Free space comes from a **parallel** `session-get` reading `download-dir-free-space`; display it in the footer when present.
 
 **Availability column**: `availability` is a per-piece array. Request it only when the column is enabled and only for the visible page of rows. Cache the computed percent on the row until the next full reconcile. Percent = (count of entries whose numeric value is not 0) / array length. Empty or missing array displays blank.
+
+**Files column**: the count is a `files` array length. Request `files` only when the column is enabled and only for the visible page of rows, with the same once-per-reconcile cache as availability. Until the count is known the cell renders blank, never `0`, and sorting treats it as blank.
 
 ## 4. Poll shapes
 
@@ -147,12 +151,12 @@ A torrent can appear in Failed and another bucket at once. The status text prefe
 | active time | `secondsDownloading + secondsSeeding` | duration |
 | seeding time | `secondsSeeding` | duration |
 | started | `startDate` | unix seconds; blank when `<= 0` |
-| group | `group` | bandwidth group |
+| group | `group` | bandwidth group; blank when not a string (RPC 16 answers the integer `0`) |
 | wasted | `corruptEver` | bytes |
 | bandwidth priority | `bandwidthPriority` | -1 Low, 0 Normal, 1 High |
 | private | `isPrivate` | Yes/No |
 | stalled | `isStalled` | Yes/No |
-| files | `file-count` | integer |
+| files | `files` array length | integer; blank until the visible-rows request answers |
 | remaining | `leftUntilDone` | bytes |
 
 Date columns show a short absolute local timestamp (`14 Oct 2026 16:30`); duration columns show a compact relative phrase (`2 hours`, `5 minutes`); blank when missing.
@@ -228,7 +232,7 @@ Call these only for the open torrent.
 `torrent-get` with the slim fields **plus**:
 
 ```text
-comment, creator, dateCreated, desiredAvailable, editDate, etaIdle,
+comment, creator, dateCreated, desiredAvailable, editDate, etaIdle, files,
 haveUnchecked, haveValid, honorsSessionLimits, isFinished,
 magnetLink, manualAnnounceTime, maxConnectedPeers, metadataPercentComplete,
 peer-limit, peersFrom, percentComplete, pieceCount, pieceSize,
@@ -236,7 +240,7 @@ primary-mime-type, seedIdleLimit, seedIdleMode, sizeWhenDone,
 torrentFile, webseeds, webseedsSendingToUs, availability
 ```
 
-Still omit `files`, `fileStats`, `peers`, `priorities`, `wanted`. Hide a row when its value is null. Speed limits on this tab: RPC KB/s × 1024, then the speed formatter; `-1` means unlimited and displays blank. Availability percent uses the same piece-array formula as the column.
+`files` is requested only so the Content section can derive the real file count, which is the length of that array (a recorded divergence from FR-090; see docs/DECISIONS.md). Still omit `fileStats`, `peers`, `priorities`, `wanted`. Hide a row when its value is null. Speed limits on this tab: RPC KB/s × 1024, then the speed formatter; `-1` means unlimited and displays blank. Availability percent uses the same piece-array formula as the column.
 
 `peersFrom` keys: `fromCache`, `fromDht`, `fromIncoming`, `fromLpd`, `fromLtep`, `fromPex`, `fromTracker`. Seed idle mode: 0 Global, 1 Torrent, 2 Unlimited.
 
@@ -247,6 +251,8 @@ Sections and rows, in order:
 - **Content** — Piece Size, Pieces, Files, Metadata Complete, Content Complete, Availability, Sequential Download, Private Torrent, Finished, Stalled, Content Type, Magnet Link, Created By, Comment.
 - **Swarm** — Connected Peers, Peer Limit, Peers Sending To Us, Peers Getting From Us, Web Seeds, Active Web Seeds, Peers From Tracker, Peers From DHT, Peers From PEX, Peers From LPD, Peers From LTEP, Incoming Peers, Peers From Cache, Error.
 - **Dates** — Added On, Completed On, Created On, Started On, Last Activity, Last Edited.
+
+Content's Files row is the length of the `files` array. Bandwidth Group is blank when `group` is not a string (RPC 16 answers the integer `0`).
 
 Magnet link and comment are multiline. Paths stay on one line with ellipsis and a full-string tooltip.
 

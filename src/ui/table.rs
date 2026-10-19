@@ -142,6 +142,27 @@ pub fn TorrentTable() -> Element {
         }
     });
 
+    // Request file counts only for the rows in the window that still lack them
+    // (FR-033). `files` is a heavy array, so it is never on a list poll; the
+    // count comes from a real `files` array fetched here for visible rows only.
+    let files_column = columns.iter().any(|column| column.name == ColumnKey::Files);
+    let file_count_commands = commands.clone();
+    use_effect(move || {
+        if !files_column {
+            return;
+        }
+        let rows = visible.read();
+        let window = window_range(rows.len(), *scroll_top.read(), viewport.read().0);
+        let missing: Vec<TorrentId> = window
+            .filter_map(|index| rows.get(index))
+            .filter(|row| row.file_count.is_none())
+            .map(|row| row.id.clone())
+            .collect();
+        if !missing.is_empty() {
+            file_count_commands.send(Command::FileCounts { ids: missing });
+        }
+    });
+
     let head_cells: Vec<Element> = columns
         .iter()
         .enumerate()
@@ -689,7 +710,10 @@ fn cell_value(row: &TorrentRow, key: ColumnKey, unit: SpeedUnit) -> String {
             .unwrap_or_default(),
         ColumnKey::Availability => format::format_availability(row.availability_percent),
         ColumnKey::Remaining => format::format_bytes(row.left_until_done),
-        ColumnKey::Files => row.file_count.to_string(),
+        ColumnKey::Files => row
+            .file_count
+            .map(|count| count.to_string())
+            .unwrap_or_default(),
         ColumnKey::ActiveTime => {
             format::format_duration(row.seconds_downloading.saturating_add(row.seconds_seeding))
         }
@@ -889,7 +913,26 @@ fn scroll_into_view(index: usize, scroll_top: &mut Signal<f64>, viewport: &Signa
 
 #[cfg(test)]
 mod tests {
-    use super::{menu_placement, MENU_MARGIN};
+    use super::{cell_value, menu_placement, MENU_MARGIN};
+    use crate::format::SpeedUnit;
+    use crate::persist::settings::ColumnKey;
+    use crate::transmission::map::torrent_row;
+    use serde_json::json;
+
+    /// The Files cell is blank - never `0` - until a real `files` array says
+    /// how many files there are (FR-033).
+    #[test]
+    fn the_files_cell_is_blank_when_the_count_is_unknown() {
+        let unknown = torrent_row(&json!({ "hashString": "aa" }), false).expect("row");
+        assert_eq!(cell_value(&unknown, ColumnKey::Files, SpeedUnit::Bytes), "");
+
+        let known = torrent_row(
+            &json!({ "hashString": "aa", "files": [ { "name": "a" }, { "name": "b" } ] }),
+            false,
+        )
+        .expect("row");
+        assert_eq!(cell_value(&known, ColumnKey::Files, SpeedUnit::Bytes), "2");
+    }
 
     /// The menu and the window the placement cases share, unless a case says
     /// otherwise: a 220x400 menu in a 1000x800 window.

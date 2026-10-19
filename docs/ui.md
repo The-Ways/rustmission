@@ -92,7 +92,7 @@ Columns, default enabled flag, and sort:
 | Up Limit | no | numeric | speed or blank |
 | Availability | no | numeric | one decimal percent, fetched lazily |
 | Remaining | no | numeric | bytes |
-| Files | no | numeric | file count |
+| Files | no | numeric ascending, blanks last | file count, fetched lazily; blank until known |
 | Active Time | no | numeric | duration |
 | Seeding Time | no | numeric | duration |
 | Last Activity | no | numeric | local time |

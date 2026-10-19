@@ -48,7 +48,7 @@ FIXDIR = sys.argv[1]
 SLIM_FIELDS = [
     "activityDate", "addedDate", "bandwidthPriority", "corruptEver", "doneDate",
     "downloadDir", "downloadedEver", "downloadLimit", "downloadLimited", "error",
-    "errorString", "eta", "file-count", "group", "hashString", "id",
+    "errorString", "eta", "group", "hashString", "id",
     "isPrivate", "isStalled", "labels", "leftUntilDone", "name",
     "peersConnected", "peersGettingFromUs", "peersSendingToUs", "percentDone",
     "queuePosition", "rateDownload", "rateUpload", "recheckProgress",
@@ -339,12 +339,14 @@ substituted: they are the provenance.
 
 ### `torrent-get.json`
 - Method `torrent-get`, arguments
-  `{{"ids": {json.dumps(captured_ids)}, "fields": [<the 41 slim fields>]}}`.
+  `{{"ids": {json.dumps(captured_ids)}, "fields": [<the 40 slim fields>]}}`.
 - Slim fields: {slim}.
 - Represents a completed torrent with trackers as well as an incomplete one.
-  Note: the RPC 16 daemon answers `file-count` and `group` with `0` for every
-  torrent (unknown fields are zero-filled); the real files live in the `files`
-  array, which the slim poll never requests.
+  Note: there is no `file-count` field (Transmission silently zero-fills an
+  unknown name); the real files live in the `files` array, which the slim poll
+  never requests, and the file count is its length. `group` is still requested
+  and the RPC 16 daemon answers it with the integer `0`, which the app renders
+  as a blank group.
 
 ### `torrent-add-duplicate.json`
 - Method `torrent-add`, arguments

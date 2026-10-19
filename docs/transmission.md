@@ -61,7 +61,7 @@ Send these `fields` for list polls and for `recently-active`:
 ```
 activityDate, addedDate, bandwidthPriority, corruptEver, doneDate,
 downloadDir, downloadedEver, downloadLimit, downloadLimited,
-error, errorString, eta, file-count, group, hashString, id,
+error, errorString, eta, group, hashString, id,
 isPrivate, isStalled, labels, leftUntilDone, name,
 peersConnected, peersGettingFromUs, peersSendingToUs,
 percentDone, queuePosition, rateDownload, rateUpload, recheckProgress,
@@ -74,11 +74,17 @@ uploadLimit, uploadLimited, uploadRatio
 
 Do not request on the list poll: `files`, `fileStats`, `peers`, `pieces`, `availability`, `priorities`, `wanted`, `trackerStats`, `magnetLink`, `comment`, `webseeds`.
 
+There is deliberately no `file-count`: Transmission has no such field, and it silently zero-fills an unknown name, so the count is derived from a real `files` array instead (see below).
+
 Free space comes from a parallel `session-get`. Read `download-dir-free-space`. Display it in the footer when the number is present. Bytes, binary prefixes.
 
 ### Availability column
 
 `availability` is an array with one entry per piece. Request it only when the Availability column is enabled, and only for the visible page of rows (the virtual window), not for every torrent. Cache the computed percent on the row until the next full reconcile. Percent = count of entries whose numeric value is not 0, divided by the array length. Empty or missing array displays blank.
+
+### Files column
+
+The file count is the length of the torrent's `files` array. Request `files` only when the Files column is enabled, and only for the visible page of rows (the virtual window), not for every torrent; it is the same lazy, once-per-reconcile shape as `availability`. Cache the count on the row until the next full reconcile. Until the count is known, the cell renders blank rather than `0`, and sorting treats it as blank. The Content section of the Info view asks for `files` too, for the same reason.
 
 ## Row mapping
 
@@ -163,7 +169,7 @@ Field conversions:
 | bandwidth priority | `bandwidthPriority` | -1 Low, 0 Normal, 1 High |
 | private | `isPrivate` | Yes / No |
 | stalled | `isStalled` | Yes / No |
-| files | `file-count` | integer |
+| files | `files` array length | integer; blank until the visible-rows request answers |
 | remaining | `leftUntilDone` | bytes |
 
 Date columns show a short absolute local timestamp (same idea as Electorrent’s `<span time>`), for example `14 Oct 2026 16:30`. Duration columns show a compact relative phrase (`2 hours`, `5 minutes`). Blank when the value is missing.
@@ -268,7 +274,7 @@ Call these only for the open torrent.
 `torrent-get` with the slim fields plus:
 
 ```
-comment, creator, dateCreated, desiredAvailable, editDate, etaIdle,
+comment, creator, dateCreated, desiredAvailable, editDate, etaIdle, files,
 haveUnchecked, haveValid, honorsSessionLimits, isFinished,
 magnetLink, manualAnnounceTime, maxConnectedPeers, metadataPercentComplete,
 peer-limit, peersFrom, percentComplete, pieceCount, pieceSize,
@@ -276,7 +282,7 @@ primary-mime-type, seedIdleLimit, seedIdleMode, sizeWhenDone,
 torrentFile, webseeds, webseedsSendingToUs, availability
 ```
 
-Still omit `files`, `fileStats`, `peers`, `priorities`, `wanted` here. Map into the sections below. Hide a row when the value is null. Speed limits on this tab: RPC KB/s times 1024, then the speed formatter. `-1` in Electorrent means unlimited; display blank.
+`files` is requested only so the Content section can derive the real file count, which is the length of that array. Still omit `fileStats`, `peers`, `priorities`, `wanted` here. Map into the sections below. Hide a row when the value is null. Speed limits on this tab: RPC KB/s times 1024, then the speed formatter. `-1` in Electorrent means unlimited; display blank.
 
 Availability percent: same piece-array formula as the column.
 
@@ -295,6 +301,8 @@ Sections and rows, in order:
 **Swarm** — Connected Peers, Peer Limit, Peers Sending To Us, Peers Getting From Us, Web Seeds, Active Web Seeds, Peers From Tracker, Peers From DHT, Peers From PEX, Peers From LPD, Peers From LTEP, Incoming Peers, Peers From Cache, Error.
 
 **Dates** — Added On, Completed On, Created On, Started On, Last Activity, Last Edited. Format unix seconds as local date-time.
+
+Content’s Files row is the length of the `files` array. Bandwidth Group is blank when `group` is not a string (RPC 16 answers the integer `0`), and the Group column is blank for the same reply.
 
 Magnet link and comment are multiline. Paths stay on one line with ellipsis and a tooltip of the full string.
 
