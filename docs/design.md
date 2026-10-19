@@ -28,7 +28,8 @@ normative; the mockup must match them.** M0 extracts the mockup's `<style>` bloc
 
 ## 2. Root attribute contract
 
-The root element carries the four state attributes the settings drive. CSS keys off these only.
+The root element carries the four state attributes the settings drive, plus the state of the
+window's own chrome. CSS keys off these only.
 
 | Attribute | Values | Setting | Source |
 | --- | --- | --- | --- |
@@ -36,10 +37,16 @@ The root element carries the four state attributes the settings drive. CSS keys 
 | `data-size` | `small` \| `normal` \| `large` | `display_size` | `docs/settings.md` |
 | `data-compact` | `true` \| `false` | `display_compact` | `docs/settings.md` |
 | `data-sidebar` | `expanded` \| `collapsed` | `ui.sidebar_collapsed` | `docs/ui.md` |
+| `data-titlebar` | `overlay` \| `plain` | the window, not a setting: macOS, and not full screen | `docs/ui.md` |
 
 `data-size` sets the root font size (12 / 13 / 15 px). Row height is derived from `data-size` and
 `data-compact` per §6. Column widths come from settings as inline custom properties on the
 `<col>` elements, not from stylesheet rules.
+
+`data-titlebar="overlay"` raises `--titlebar-inset` to `78px`; every other window leaves it at
+`0px`. It is the leading space the window's top row and the settings header leave for the traffic
+lights the system draws over them (`docs/ui.md` §Window chrome), so it follows the window's own
+state: a full screen window, and every non-macOS window, reserves nothing.
 
 ## 3. Color tokens
 

@@ -8,6 +8,8 @@ Default size 1100×720, minimum 800×500. Restore `window` from settings, includ
 
 Title: `rustmission` when disconnected, `rustmission — <server name or host>` when connected.
 
+On macOS the title bar is transparent and its text is hidden, and the web view fills the frame: the traffic lights float over the interface's own top row, which reserves their corner. `docs/ui.md` §Window chrome fixes the row; `docs/DECISIONS.md` (2026-10-19) records why the drag and the double click are a JavaScript bridge rather than a window option. The other platforms keep the system title bar.
+
 ## Tray
 
 When `close_to_tray` is on, closing the window hides it and leaves a tray icon. Tray menu: Show, Quit. Clicking the icon shows the window. When `close_to_tray` is off, close quits.

@@ -9,5 +9,6 @@ pub mod modals;
 pub mod settings;
 pub mod sidebar;
 pub mod table;
+pub mod titlebar;
 pub mod torrents;
 pub mod welcome;

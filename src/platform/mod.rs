@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use crate::transmission::types::TorrentSource;
 
+pub mod chrome;
 pub mod files;
 pub mod magnet;
 pub mod notify;

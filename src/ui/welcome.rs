@@ -11,6 +11,7 @@ use crate::route::Route;
 use crate::state::{add_profile, set_default_profile, AppState};
 use crate::transmission::session::CommandSender;
 use crate::transmission::types::{Command, ConnectionState};
+use crate::ui::titlebar::TitleBar;
 
 /// The placeholder shown for the connection path.
 const PATH_HINT: &str = "The Transmission RPC path, /transmission/rpc by default.";
@@ -126,6 +127,12 @@ pub fn Welcome() -> Element {
 
     rsx! {
         div { class: "welcome",
+            // The window's own top row; with nothing connected it carries the
+            // application name, which is what the window title holds (FR-114,
+            // docs/ui.md §Window chrome).
+            TitleBar {
+                span { class: "titlebar__title", "{crate::app::APP_NAME}" }
+            }
             div { class: "welcome__card",
                 h1 { class: "welcome__title", "Welcome to rustmission" }
                 if !saved_servers.is_empty() {

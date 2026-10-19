@@ -9,6 +9,29 @@ Settings is a layer on top of either route, not a third route. Closing settings 
 
 Startup connection (`docs/settings.md`) decides whether launch opens welcome, connects to the default server, or connects to the most recently used server.
 
+## Window chrome
+
+The window has no visible title bar of its own on macOS: the system title bar is transparent, its
+text is hidden, and the web view fills the frame, so the interface's first row is the window's
+title row. It is a full-width strip one header row tall (`--header-height`, 32 px) that carries
+one child:
+
+- `/torrents`: the action header.
+- `/`: the application name - the string the window title holds while nothing is connected (FR-114).
+- the settings layer: the settings header, drawn over whichever route is underneath.
+
+The traffic lights float over that strip, and the strip and the settings header reserve their
+corner with `--titlebar-inset`. The reservation follows the window, not a setting: while the lights
+are on the row the root carries `data-titlebar="overlay"` and the reservation is 78 px - the three
+buttons end at about 66 px, so the row's own leading padding starts clear of them; full screen
+takes the lights away with the rest of the chrome, so the root carries `data-titlebar="plain"` and
+the reservation is 0 (`docs/design.md` §2). Nothing of the sort happens on Windows and Linux, where
+the system title bar stays and the strip is the page's first row inside the frame.
+
+A press on the strip that does not land on a control moves the window, the gesture a system title
+bar performs, and a double click on it zooms the window, what the Window menu's Zoom item does.
+Buttons, menus, and the search field keep their own presses, so the row stays usable.
+
 ## Welcome
 
 Title: “Welcome to rustmission”.

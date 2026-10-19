@@ -37,6 +37,9 @@
   --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600; --lh-tight: 1.25; --lh-normal: 1.45; /* metrics */ --row-height: 28px;
   --header-height: 32px; --sidebar-width: 208px; --sidebar-width-collapsed: 44px; --details-min-height: 160px; --details-max-height: 70vh;
   --footer-height: 28px; --col-min-width: 48px; --resize-handle-width: 5px; --icon-size: 16px; --icon-stroke: 1.5;
+  /* the corner the macOS traffic lights take out of the window's top row; see
+     §21, where the shell's data-titlebar attribute raises it (docs/design.md §Window chrome) */
+  --titlebar-inset: 0px;
   /* motion (never used inside the table body) */ --dur-fast: 100ms; --dur-med: 160ms; --ease: cubic-bezier(0.2, 0, 0.2, 1); color-scheme: light;
 }
 /* ==========================================================================
@@ -319,12 +322,11 @@ input, select, textarea {
    10. Welcome route
    ========================================================================== */
 .welcome {
-  flex: 1 1 auto; display: flex; align-items: center; justify-content: center; min-height: 0; overflow: auto; padding: var(--space-6);
-  background: var(--bg);
+  flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; overflow: auto; background: var(--bg);
 }
 .welcome__card {
-  width: 420px; max-width: 100%; padding: var(--space-6); background: var(--bg-elevated); border: 1px solid var(--border);
-  border-radius: var(--radius);
+  width: 420px; max-width: calc(100% - var(--space-6) * 2); margin: auto; padding: var(--space-6); background: var(--bg-elevated);
+  border: 1px solid var(--border); border-radius: var(--radius);
 }
 .welcome__title {
   margin: 0 0 var(--space-6); font-size: var(--fs-title); font-weight: var(--fw-semibold);
@@ -371,7 +373,10 @@ input, select, textarea {
    11. Torrents route shell
    ========================================================================== */
 .torrents {
-  flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg-elevated);
+  flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg-elevated);
+}
+.torrents__body {
+  flex: 1 1 auto; display: flex; min-height: 0; min-width: 0; overflow: hidden;
 }
 .torrents__sidebar {
   flex: 0 0 auto; display: flex; min-height: 0; overflow: hidden;
@@ -457,11 +462,32 @@ input, select, textarea {
   justify-content: center; padding: var(--space-2) 0;
 }
 /* ==========================================================================
-   13. Action bar, toolbar groups, menus
+   13. Window chrome — the title row (docs/ui.md §Window chrome)
+   The window's own top row. On macOS the system title bar is transparent and
+   its text is hidden, so this row is the title bar: it carries the traffic
+   lights' corner (--titlebar-inset, raised on macOS by §22) and every press on
+   it that does not land on a control is handed to the window as a drag. It
+   holds one child - the action header, the application name, or the settings
+   header - which fills it.
    ========================================================================== */
-.torrents__actionbar {
-  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4); height: var(--header-height); padding: 0 var(--space-5);
+.titlebar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4); min-width: 0;
+  height: var(--header-height); padding: 0 var(--space-5) 0 calc(var(--titlebar-inset) + var(--space-5));
   background: var(--bg-elevated); border-bottom: 1px solid var(--border);
+}
+.titlebar > * {
+  min-width: 0;
+}
+.titlebar__title {
+  font-size: var(--fs-meta); font-weight: var(--fw-semibold); color: var(--fg-muted);
+}
+/* ==========================================================================
+   14. Action bar, toolbar groups, menus
+   ========================================================================== */
+/* The action header fills the window's title row (.titlebar): it is the row
+   the macOS traffic lights float over, so it draws no chrome of its own. */
+.torrents__actionbar {
+  flex: 1 1 auto; display: flex; align-items: center; gap: var(--space-4); min-width: 0;
 }
 .torrents__actionbar-spacer {
   flex: 1 1 auto;
@@ -523,7 +549,7 @@ input, select, textarea {
   position: fixed; inset: 0; z-index: 29;
 }
 /* ==========================================================================
-   14. Virtual table
+   15. Virtual table
    Rows are absolutely positioned inside .ttable__spacer; nothing here
    transitions, so a 2,000-row window stays cheap.
    ========================================================================== */
@@ -634,7 +660,7 @@ input, select, textarea {
   padding: 0 var(--space-2);
 }
 /* ==========================================================================
-   15. Details panel
+   16. Details panel
    ========================================================================== */
 .details {
   flex: 0 0 auto; display: flex; flex-direction: column; height: var(--details-height, var(--details-min-height));
@@ -704,7 +730,7 @@ input, select, textarea {
   display: flex; align-items: center; gap: var(--space-3); padding: var(--space-5); color: var(--danger); font-size: var(--fs-meta);
 }
 /* ==========================================================================
-   16. File tree, peers, trackers
+   17. File tree, peers, trackers
    ========================================================================== */
 .filetree {
   display: flex; flex-direction: column; min-width: 0;
@@ -755,7 +781,7 @@ input, select, textarea {
   color: var(--danger);
 }
 /* ==========================================================================
-   17. Modals and the add dialog
+   18. Modals and the add dialog
    ========================================================================== */
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: var(--space-6);
@@ -815,14 +841,15 @@ input, select, textarea {
   display: flex; flex-wrap: wrap; gap: var(--space-5);
 }
 /* ==========================================================================
-   18. Settings layer (full-window, over either route)
+   19. Settings layer (full-window, over either route)
    ========================================================================== */
 .settings {
   position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; min-height: 0; background: var(--bg); color: var(--fg);
 }
 .settings__header {
-  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-5); height: var(--header-height); padding: 0 var(--space-5);
-  background: var(--bg-elevated); border-bottom: 1px solid var(--border);
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-5); height: var(--header-height);
+  padding: 0 var(--space-5) 0 calc(var(--titlebar-inset) + var(--space-5)); background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
 }
 .settings__title {
   font-weight: var(--fw-semibold); font-size: var(--fs-title);
@@ -918,7 +945,7 @@ input, select, textarea {
   margin: 0;
 }
 /* ==========================================================================
-   19. Scrollbars (thin, themed; never on body)
+   20. Scrollbars (thin, themed; never on body)
    ========================================================================== */
 .ttable__body, .sidebar__scroll, .details__body, .settings__body, .modal__body {
   scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
@@ -945,7 +972,7 @@ input, select, textarea {
   background: transparent;
 }
 /* ==========================================================================
-   20. [data-theme="system"] — follow the OS preference.
+   21. [data-theme="system"] — follow the OS preference.
    This block is last on purpose: it re-declares the dark token set for the
    "system" attribute so a single stylesheet serves both themes.
    ========================================================================== */
@@ -1059,7 +1086,7 @@ input, select, textarea {
   flex: 0 1 420px; min-width: 160px;
 }
 /* ==========================================================================
-   21. Shell metric mirror and toast action (T082/T088; FR-117, FR-129).
+   22. Shell metric mirror and toast action (T082/T088; FR-117, FR-129).
    The data-size / data-sidebar switches above are written for :root, but the
    attributes live on .app-root, so they are mirrored here for the shell's
    whole subtree. Nothing below re-declares a theme token, so section 20's
@@ -1074,6 +1101,17 @@ input, select, textarea {
 }
 .app-root[data-sidebar="collapsed"] {
   --sidebar-width: var(--sidebar-width-collapsed);
+}
+/* The traffic lights' corner, reserved only where they float over the
+   application's own top row (macOS, windowed), and given up in full screen,
+   which takes the lights away (docs/ui.md §Window chrome, docs/design.md §2).
+   78px is the width of the three buttons plus the gap before the first
+   control; the system lays them out at 8px with 20px between centres. */
+.app-root[data-titlebar="overlay"] {
+  --titlebar-inset: 78px;
+}
+.app-root[data-titlebar="plain"] {
+  --titlebar-inset: 0px;
 }
 .toast__content {
   flex: 1 1 auto; min-width: 0;
