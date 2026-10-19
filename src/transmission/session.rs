@@ -191,6 +191,9 @@ struct Worker {
     /// Info hashes whose availability is already requested (FR-026); cleared on
     /// every full reconcile so the cache is rebuilt once per minute at most.
     availability: Arc<Mutex<HashSet<TorrentId>>>,
+    /// Info hashes whose file count is already requested (FR-033); cleared on
+    /// every full reconcile alongside the availability set.
+    file_counts: Arc<Mutex<HashSet<TorrentId>>>,
     /// The active list interval in milliseconds.
     refresh_rate_ms: u64,
     /// Monotonic id for the notices this worker raises.
@@ -218,6 +221,7 @@ impl Worker {
             poll_task: None,
             refresh: Arc::new(RefreshChannel::default()),
             availability: Arc::new(Mutex::new(HashSet::new())),
+            file_counts: Arc::new(Mutex::new(HashSet::new())),
             refresh_rate_ms,
             notice_id: 0,
             details_task: None,
@@ -260,6 +264,7 @@ impl Worker {
             Command::TrackerRemove { id, url } => self.tracker_remove(id, url),
             Command::CheckForUpdates => self.check_for_updates(true),
             Command::Availability { ids } => self.request_availability(ids),
+            Command::FileCounts { ids } => self.request_file_counts(ids),
         }
     }
 
@@ -484,6 +489,7 @@ impl Worker {
             Arc::clone(&self.generation),
             Arc::clone(&self.refresh),
             Arc::clone(&self.availability),
+            Arc::clone(&self.file_counts),
             interval,
             settings.ui.clean_names,
             settings.ui.notifications,
@@ -642,6 +648,64 @@ impl Worker {
                 return;
             }
             let _ = events.send(Event::Availability {
+                generation: session.generation,
+                values,
+            });
+        });
+    }
+
+    /// Ask for the file count of a handful of visible rows (FR-033).
+    ///
+    /// The daemon has no `file-count` field, so the count is the length of a
+    /// real `files` array; asking for that array for every torrent on every
+    /// poll would be far too heavy (FR-024), so it is requested once per
+    /// reconcile for the visible rows only, mirroring [`Self::request_availability`].
+    fn request_file_counts(&mut self, ids: Vec<TorrentId>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let wanted: Vec<TorrentId> = {
+            let Ok(mut requested) = self.file_counts.lock() else {
+                return;
+            };
+            ids.into_iter()
+                .filter(|id| requested.insert(id.clone()))
+                .collect()
+        };
+        if wanted.is_empty() {
+            return;
+        }
+
+        let events = self.events.clone();
+        let current = Arc::clone(&self.generation);
+        let file_counts = Arc::clone(&self.file_counts);
+        let requested_ids = wanted.clone();
+        runtime().spawn(async move {
+            let arguments = json!({
+                "fields": ["files"],
+                "ids": wanted.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+            });
+            let values = match session.client.request("torrent-get", arguments).await {
+                Ok(document) => file_count_values(&document),
+                Err(error) => {
+                    tracing::debug!(
+                        "file count request failed: {} ({})",
+                        error.kind.sentence(),
+                        error.detail
+                    );
+                    // Let a later pass try again instead of caching the miss.
+                    if let Ok(mut requested) = file_counts.lock() {
+                        for id in &requested_ids {
+                            requested.remove(id);
+                        }
+                    }
+                    return;
+                }
+            };
+            if current.load(Ordering::SeqCst) != session.generation || values.is_empty() {
+                return;
+            }
+            let _ = events.send(Event::FileCounts {
                 generation: session.generation,
                 values,
             });
@@ -914,6 +978,7 @@ async fn poll_loop(
     current: Arc<AtomicU64>,
     refresh: Arc<RefreshChannel>,
     availability: Arc<Mutex<HashSet<TorrentId>>>,
+    file_counts: Arc<Mutex<HashSet<TorrentId>>>,
     interval: Duration,
     clean_names: bool,
     notifications: bool,
@@ -991,6 +1056,9 @@ async fn poll_loop(
                 if full {
                     known.clear();
                     if let Ok(mut requested) = availability.lock() {
+                        requested.clear();
+                    }
+                    if let Ok(mut requested) = file_counts.lock() {
                         requested.clear();
                     }
                 }
@@ -1179,6 +1247,22 @@ fn availability_values(document: &Value) -> Vec<(TorrentId, Option<f64>)> {
                 .filter_map(|row| {
                     let hash = row.get("hashString").and_then(Value::as_str)?;
                     Some((TorrentId::from(hash), map::availability_of(row)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The file counts of a reply that asked only for `files`.
+fn file_count_values(document: &Value) -> Vec<(TorrentId, Option<u32>)> {
+    document
+        .get("torrents")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let hash = row.get("hashString").and_then(Value::as_str)?;
+                    Some((TorrentId::from(hash), map::file_count(row)))
                 })
                 .collect()
         })

@@ -76,7 +76,6 @@ fn row_value(index: usize) -> Value {
         "error": 0,
         "errorString": "",
         "eta": eta,
-        "file-count": 1 + index % 40,
         "group": "",
         "hashString": format!("{:040x}", index),
         "id": index,

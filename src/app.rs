@@ -341,6 +341,14 @@ pub fn apply_event(mut state: AppState, event: Event) {
                 }
             }
         }
+        Event::FileCounts { values, .. } => {
+            let mut rows = state.rows.write();
+            for (id, value) in values {
+                if let Some(row) = rows.iter_mut().find(|row| row.id == id) {
+                    row.file_count = value;
+                }
+            }
+        }
         Event::ActionFinished {
             action: _,
             ids: _,

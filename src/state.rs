@@ -536,7 +536,15 @@ impl AppState {
         }
         for row in &snapshot.rows {
             match next.iter_mut().find(|existing| existing.id == row.id) {
-                Some(existing) => *existing = row.clone(),
+                Some(existing) => {
+                    // A slim poll carries no `files` array, so the row it
+                    // replaces has no file count. Keep the one the visible-rows
+                    // request already resolved instead of wiping it on every
+                    // poll (FR-033, docs/DECISIONS.md).
+                    let file_count = row.file_count.or(existing.file_count);
+                    *existing = row.clone();
+                    existing.file_count = file_count;
+                }
                 None => next.push(row.clone()),
             }
         }
@@ -740,7 +748,7 @@ pub fn sort_value(row: &TorrentRow, key: ColumnKey) -> SortValue {
         ColumnKey::UpLimit => optional(row.upload_limit.map(|limit| limit as f64)),
         ColumnKey::Availability => optional(row.availability_percent),
         ColumnKey::Remaining => number(row.left_until_done as f64),
-        ColumnKey::Files => number(row.file_count as f64),
+        ColumnKey::Files => optional(row.file_count.map(f64::from)),
         ColumnKey::ActiveTime => number((row.seconds_downloading + row.seconds_seeding) as f64),
         ColumnKey::SeedingTime => number(row.seconds_seeding as f64),
         ColumnKey::LastActivity => {
@@ -1264,4 +1272,75 @@ pub fn save_location(
     }
     state.settings.set(settings.clone());
     store.save(settings);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sort_rows, sort_value, visible_rows, ColumnKey, Filters, Sort, SortValue};
+    use crate::transmission::map::torrent_row;
+    use crate::transmission::types::TorrentRow;
+    use serde_json::json;
+
+    /// One row with `files` present (`Some(n)`) or absent (`None`).
+    fn row(hash: &str, files: Option<usize>) -> TorrentRow {
+        let mut document = json!({ "hashString": hash, "name": hash });
+        if let Some(count) = files {
+            document["files"] = json!((0..count)
+                .map(|index| json!({ "name": format!("file{index}") }))
+                .collect::<Vec<_>>());
+        }
+        torrent_row(&document, false).expect("row")
+    }
+
+    /// An unknown file count projects as blank, so a count that has not
+    /// arrived yet never takes the place of a real zero (FR-033, FR-043).
+    #[test]
+    fn sorting_by_files_treats_an_unknown_count_as_blank() {
+        let known = row("aa", Some(3));
+        let unknown = row("bb", None);
+        assert_eq!(sort_value(&known, ColumnKey::Files), SortValue::Number(3.0));
+        assert_eq!(sort_value(&unknown, ColumnKey::Files), SortValue::Blank);
+
+        // Ascending, blank trails (docs/ui.md).
+        let mut ascending = vec![unknown.clone(), known.clone()];
+        sort_rows(
+            &mut ascending,
+            &Sort {
+                key: ColumnKey::Files,
+                desc: false,
+            },
+        );
+        assert_eq!(ascending[0].id.as_str(), "aa");
+        assert_eq!(ascending[1].id.as_str(), "bb", "blank trails ascending");
+
+        // Descending still keeps every row; an unknown count is not dropped.
+        let mut descending = vec![unknown, known];
+        sort_rows(
+            &mut descending,
+            &Sort {
+                key: ColumnKey::Files,
+                desc: true,
+            },
+        );
+        assert_eq!(descending.len(), 2);
+        let mut ids: Vec<&str> = descending.iter().map(|row| row.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["aa", "bb"]);
+    }
+
+    /// A row whose count is still unknown is not dropped from the list.
+    #[test]
+    fn an_unknown_file_count_survives_filtering_and_sorting() {
+        let rows = vec![row("aa", None), row("bb", Some(5))];
+        let visible = visible_rows(
+            &rows,
+            &Filters::default(),
+            &Sort {
+                key: ColumnKey::Files,
+                desc: false,
+            },
+        );
+        assert_eq!(visible.len(), 2, "an unknown count is not filtered out");
+        assert_eq!(visible[1].id.as_str(), "aa", "the unknown count trails");
+    }
 }

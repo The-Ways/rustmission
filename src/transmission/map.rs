@@ -1,7 +1,7 @@
 //! The one place raw Transmission documents become UI types (FR-024, FR-030, FR-033).
 //!
 //! Nothing here keeps a response around: a list poll is reduced to TorrentRow
-//! values built from the single 41-field slim constant, and a details payload is
+//! values built from the single 40-field slim constant, and a details payload is
 //! reduced to the four view shapes. The worker is the only caller.
 
 use bendy::decoding::{Decoder, FromBencode};
@@ -18,7 +18,10 @@ use crate::format::{self, SpeedUnit};
 
 /// The slim list fields a poll may request - never a heavyweight one (FR-024).
 ///
-/// Matches the 41-name field list in `contracts/transmission-rpc.md` §3.
+/// Matches the 40-name field list in `contracts/transmission-rpc.md` §3. There
+/// is deliberately no `file-count`: Transmission has no such field and
+/// zero-fills an unknown one, so the file count is derived from a real `files`
+/// array instead (see [`file_count`] and docs/DECISIONS.md).
 pub const SLIM_FIELDS: &[&str] = &[
     "activityDate",
     "addedDate",
@@ -32,7 +35,6 @@ pub const SLIM_FIELDS: &[&str] = &[
     "error",
     "errorString",
     "eta",
-    "file-count",
     "group",
     "hashString",
     "id",
@@ -64,13 +66,18 @@ pub const SLIM_FIELDS: &[&str] = &[
 ];
 
 /// The extra fields the Info view adds to the slim set (FR-090).
-pub const INFO_EXTRA_FIELDS: [&str; 27] = [
+///
+/// `files` is requested so the Content section can derive the real file count:
+/// the daemon has no `file-count` field, so the count is the length of this
+/// array. It is the same reason [`FILES_FIELDS`] asks for it.
+pub const INFO_EXTRA_FIELDS: [&str; 28] = [
     "comment",
     "creator",
     "dateCreated",
     "desiredAvailable",
     "editDate",
     "etaIdle",
+    "files",
     "haveUnchecked",
     "haveValid",
     "honorsSessionLimits",
@@ -230,6 +237,19 @@ pub fn availability_of(document: &Value) -> Option<f64> {
     availability_percent(array)
 }
 
+/// The number of files a torrent document reports, from a real `files` array.
+///
+/// Transmission has no `file-count` field - it silently zero-fills an unknown
+/// name - so the count is the length of the `files` array a caller explicitly
+/// asked for. `None` means the document carries no `files` array, which the UI
+/// shows blank rather than as a false zero (FR-033).
+pub fn file_count(document: &Value) -> Option<u32> {
+    document
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|files| files.len().min(u32::MAX as usize) as u32)
+}
+
 /// A limit is unlimited when the daemon says so or the value is zero.
 fn limit(document: &Value, limited_key: &str, value_key: &str) -> Option<u64> {
     if !boolean(document, limited_key) {
@@ -316,7 +336,7 @@ pub fn torrent_row(document: &Value, clean_names: bool) -> Option<TorrentRow> {
         seconds_seeding: uint(document, "secondsSeeding"),
         download_dir: string(document, "downloadDir"),
         trackers,
-        file_count: uint(document, "file-count").min(u64::from(u32::MAX)) as u32,
+        file_count: file_count(document),
         group: string(document, "group"),
         bandwidth_priority: int(document, "bandwidthPriority").unwrap_or(0).clamp(-1, 1) as i8,
         is_private: boolean(document, "isPrivate"),
@@ -560,7 +580,7 @@ pub fn info_details(document: &Value, unit: SpeedUnit) -> InfoDetails {
         rows: vec![
             bytes_row("Piece Size", uint(document, "pieceSize")),
             count_row("Pieces", int(document, "pieceCount")),
-            count_row("Files", int(document, "file-count")),
+            count_row("Files", file_count(document).map(i64::from)),
             row(
                 "Metadata Complete",
                 Some(format::format_percent(float(
@@ -777,10 +797,10 @@ pub fn tracker_id_for_url(document: &Value, url: &str) -> Option<i64> {
 
 /// The `fields` list a details view asks for (FR-090, FR-093).
 ///
-/// The Info view extends the slim set with the documented additions and still
-/// never asks for `files`, `fileStats`, `peers`, `priorities`, or `wanted`:
-/// those are the expensive per-file and per-peer arrays and belong to their own
-/// views.
+/// The Info view extends the slim set with the documented additions, including
+/// the `files` array the Content section needs to count files. It still never
+/// asks for `fileStats`, `peers`, `priorities`, or `wanted`: those are the
+/// expensive per-file and per-peer arrays and belong to their own views.
 pub fn details_fields(view: DetailsView) -> Vec<String> {
     let mut fields: Vec<String> = match view {
         DetailsView::Info => SLIM_FIELDS
