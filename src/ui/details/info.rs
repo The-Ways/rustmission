@@ -22,7 +22,13 @@ pub fn InfoTab() -> Element {
     };
 
     rsx! {
-        div { class: "details__tab",
+        // A plain block container: the sections stack and each grid takes the
+        // full width of `.details__body`. This root used the `details__tab`
+        // class - the 28px tall tab-*button* style - so the whole tab was one
+        // inline-flex row: the sections sat side by side, the value columns
+        // collapsed to zero width and wrapped one character per line, and the
+        // rows overlapped (docs/DECISIONS.md, 2026-10-19).
+        div {
             for section in sections {
                 InfoSectionView { key: "{section.title}", section }
             }

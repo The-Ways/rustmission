@@ -969,3 +969,24 @@ full-bleed at the requested size, keeps the alpha channel, and ships with macOS
 - and never `qlmanage`. Measured with `magick <file> -format '%@' info:` on the
 produced 1024px PNG, on the `.icns`, and on an iconset extracted back out of it:
 `1024x1024+0+0` and `512x512+0+0`, against `437x437+0+0` for the retired path.
+
+## 2026-10-19 - The Info tab is a block, not a tab button (FR-091, FR-099)
+
+The Info tab of the details pane laid out as one row. `src/ui/details/info.rs`
+wrapped every section in `div.details__tab` - the class of a tab *button*
+(`display: inline-flex; height: 28px; ...`), not a view container like the
+Files/Peers `dtable` or the Trackers `trackers` - so `.details__body` held a
+single 28px-tall inline-flex row: the sections sat side by side, the label and
+value columns collapsed, values wrapped one character per line, and the rows of
+neighbouring sections overlapped. The window captured in the 2026-10-19 menu
+report showed exactly that (values trailing down the right edge as single
+letters); the other three tabs, which carry their own container classes, were
+unaffected.
+
+The wrapper is now a plain block `div` with a comment naming the trap.
+
+Verified with the app's own `assets/app.css` in a browser over the same markup,
+measured with `getBoundingClientRect`: before, the two sections sat at
+`(12, 51)` and `(788, 2)` with four value spans at width `0`; after, they stack
+at `(12, 48)` and `(12, 150)` with every value on one line and the grid 1076px
+wide inside the 1100px pane.
