@@ -118,7 +118,7 @@ Row interactions:
 - Cmd/Ctrl-click: toggle that row
 - Shift-click: select the inclusive range from the anchor to that row
 - Double-click: open the details panel on that torrent
-- Right-click: if the row is not selected, select only it, then open the context menu at the pointer. The menu opens below-right of the pointer, flips above it when it would pass the bottom edge, and is clamped to an 8px margin on every edge; a window shorter than the menu scrolls it
+- Right-click: if the row is not selected, select only it, then open the context menu at the pointer. The menu opens below-right of the pointer, flips above it when it would pass the bottom edge, and is clamped to an 8px margin on every edge; a window shorter than the menu scrolls it. The menu paints visible on its first frame, placed with its stylesheet size, and the DOM measurement that follows only refines that position, so a right-click never opens an invisible menu
 - Arrow Up / Arrow Down: move the single selection. With Shift, extend the selection. Scroll the target row into view
 - Cmd/Ctrl+A: select every torrent in the current filtered list
 

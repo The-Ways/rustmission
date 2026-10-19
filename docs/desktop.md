@@ -80,6 +80,13 @@ Use the Dioxus 0.7 bundler (`dx bundle`).
 - Windows: NSIS or MSI, one installer, 64-bit.
 - Linux: `.deb` and AppImage.
 
-Icons: a single source SVG in `assets/`, exported by the bundler. Do not copy Electorrent’s artwork.
+Icons: a single source SVG in `assets/`, exported by the bundler. macOS needs it
+rasterized (`rsvg-convert`, `magick`, or `sips`; never `qlmanage`, which renders
+a padded thumbnail rather than the image). Do not copy Electorrent's artwork.
+
+`scripts/bundle.sh` stages each package into `dist/` under its release name,
+which carries the OS and the architecture:
+`Rustmission_<version>_macos-arm64.dmg`, `..._macos-x64.dmg`,
+`..._windows-x64-setup.exe`.
 
 Include a `LICENSE` file. Use MIT unless the repository owner says otherwise. Rustmission is an independent implementation; the LICENSE covers this repo only.

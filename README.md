@@ -56,11 +56,15 @@ bash scripts/bundle.sh macos|windows|linux|all
 `scripts/bundle.sh` is the documented packaging path: it always builds with
 `--release`, spells out each platform's formats (`.app` + `.dmg`, one 64-bit
 NSIS `.exe`, `.deb` + AppImage), installs the `.icns` derived from
-`assets/icon.svg`, patches the macOS `.app`'s Info.plist with the `magnet:` and
-`.torrent` declarations, ad-hoc signs the `.app` (without which a downloaded
-copy is refused as damaged), and rebuilds the `.dmg` from the patched `.app`.
-`DRY_RUN=1 bash scripts/bundle.sh <platform>` prints the plan without running
-anything, and a bundle for a platform other than the host is refused on purpose.
+`assets/icon.svg` (rasterized with `rsvg-convert`, `magick`, or `sips`), patches
+the macOS `.app`'s Info.plist with the `magnet:` and `.torrent` declarations,
+ad-hoc signs the `.app` (without which a downloaded copy is refused as damaged),
+and rebuilds the `.dmg` from the patched `.app`. It then copies the packages
+into `dist/` under the names the release carries, which say which OS and
+architecture each one is for - `Rustmission_<version>_macos-arm64.dmg`,
+`..._macos-x64.dmg`, `..._windows-x64-setup.exe`. `DRY_RUN=1 bash
+scripts/bundle.sh <platform>` prints the plan without running anything, and a
+bundle for a platform other than the host is refused on purpose.
 
 Optional — measure the performance budgets (release build; opens two real
 windows for about a minute):
@@ -83,9 +87,9 @@ in parallel:
 
 | Runner | Artefact |
 | --- | --- |
-| `macos-15` (Apple Silicon) | `Rustmission_<version>_aarch64.dmg` |
-| `macos-15-intel` (Intel) | `Rustmission_<version>_x86_64.dmg` |
-| `windows-latest` (64-bit) | `Rustmission_<version>_x64-setup.exe` |
+| `macos-15` (Apple Silicon) | `Rustmission_<version>_macos-arm64.dmg` |
+| `macos-15-intel` (Intel) | `Rustmission_<version>_macos-x64.dmg` |
+| `windows-latest` (64-bit) | `Rustmission_<version>_windows-x64-setup.exe` |
 
 Every job installs the prebuilt dioxus-cli `dx` 0.7.10 and then runs
 `bash scripts/bundle.sh <platform>`, so a release and a local bundle share one

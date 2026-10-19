@@ -33,6 +33,22 @@
 # compiled in from the first `.ico` in `[bundle] icon`; with only the SVG
 # present the exe keeps the Dioxus default.
 #
+# The macOS rasterizer order is rsvg-convert, magick, then sips, and never
+# `qlmanage`: `sips` rasterizes the SVG full-bleed at the requested size and
+# always exists on macOS, while `qlmanage -t` renders a Quick Look *thumbnail*
+# - art shrunk into a corner of an opaque canvas - which is what made the
+# application icon look like it did not reach the edges (docs/DECISIONS.md,
+# 2026-10-19).
+#
+# Names: the packages the bundler writes are copied into dist/ under the name
+# the release carries, with the OS and the architecture in the file name
+# (`Rustmission_<version>_macos-arm64.dmg`, `..._macos-x64.dmg`,
+# `..._windows-x64-setup.exe`). `dx` names a .dmg after the target triple
+# (`aarch64`/`x86_64`), and neither that nor the bare version tells a
+# downloader which file runs where, so the release names say it
+# (docs/DECISIONS.md, 2026-10-19). The version is read from Cargo.toml, so the
+# names and the release tag cannot drift apart.
+#
 # macOS declarations: the 0.7.10 bundler generates the .app's Info.plist from
 # Dioxus.toml and has no key for individual entries (`[bundle.macos]
 # info_plist_path` replaces the generated file wholesale), so `CFBundleURLTypes`
@@ -101,6 +117,8 @@ usage: scripts/bundle.sh macos|windows|linux|all
   all      every platform this host can build, skipping the rest
 
 DRY_RUN=1 prints the commands instead of running them.
+A real run copies the packages into dist/ under their release names, which
+carry the OS and the architecture (see the header).
 EOF
 }
 
@@ -185,7 +203,7 @@ else
   done
 fi
 
-# ---- artefact reporting ----------------------------------------------------
+# ---- artefact reporting and staging ----------------------------------------
 
 artifacts_marker=""
 cleanup() {
@@ -218,6 +236,68 @@ list_artifacts() {
   fi
 }
 
+# The version the released file names carry, read from Cargo.toml so the names
+# and the release tag cannot drift apart.
+package_version() {
+  sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1
+}
+
+# The released architecture tag for this host: `arm64` or `x64`, never the
+# target triple's own `aarch64`/`x86_64`. The CI matrix labels name the same.
+host_arch() {
+  case "$(uname -m)" in
+    arm64|aarch64) echo arm64 ;;
+    x86_64|amd64)  echo x64 ;;
+    *)             echo "$(uname -m)" ;;
+  esac
+}
+
+# stage_artifacts <platform>: copy the packages the bundler wrote into dist/
+# under the released names (see the header). dist/ is emptied first, so a run
+# never leaves an artefact from an earlier build for a release to pick up.
+stage_artifacts() {
+  local platform="$1" version arch src name
+  version="$(package_version)"
+  if [ -z "$version" ]; then
+    warn "could not read a version from Cargo.toml; the packages keep the names the bundler gave them"
+    return 0
+  fi
+  arch="$(host_arch)"
+  if [ "$DRY_RUN" = "1" ]; then
+    say "would stage the $platform package(s) into dist/ as Rustmission_${version}_${platform}-${arch}[...]"
+    return 0
+  fi
+  rm -rf dist
+  mkdir -p dist
+  case "$platform" in
+    macos)
+      while IFS= read -r src; do
+        cp "$src" "dist/Rustmission_${version}_macos-${arch}.dmg"
+        say "staged dist/Rustmission_${version}_macos-${arch}.dmg (from $src)"
+      done < <(find target/dx -type f -name '*.dmg' -print 2>/dev/null | sort)
+      ;;
+    windows)
+      while IFS= read -r src; do
+        cp "$src" "dist/Rustmission_${version}_windows-${arch}-setup.exe"
+        say "staged dist/Rustmission_${version}_windows-${arch}-setup.exe (from $src)"
+      done < <(find target/dx -type f -name '*-setup.exe' -print 2>/dev/null | sort)
+      ;;
+    linux)
+      while IFS= read -r src; do
+        case "$src" in
+          *.deb) name="Rustmission_${version}_linux-${arch}.deb" ;;
+          *)     name="Rustmission_${version}_linux-${arch}.AppImage" ;;
+        esac
+        cp "$src" "dist/$name"
+        say "staged dist/$name (from $src)"
+      done < <(find target/dx -type f \( -name '*.deb' -o -name '*.AppImage' \) -print 2>/dev/null | sort)
+      ;;
+  esac
+  if [ -z "$(ls -A dist)" ]; then
+    warn "nothing staged into dist/ for $platform; a release would upload no package"
+  fi
+}
+
 # ---- macOS icon export -----------------------------------------------------
 
 # svg_to_png <src.svg> <dest.png>; returns non-zero when no converter exists.
@@ -226,14 +306,10 @@ svg_to_png() {
     rsvg-convert --width 1024 --height 1024 --output "$2" "$1"
   elif command -v magick >/dev/null 2>&1; then
     magick -background none -density 384 "$1" -resize 1024x1024 "$2"
-  elif [ "$HOST" = "macos" ] && command -v qlmanage >/dev/null 2>&1; then
-    local ql_dir
-    ql_dir="$(dirname "$2")/.ql-thumbnails"
-    rm -rf "$ql_dir"
-    mkdir -p "$ql_dir"
-    qlmanage -t -s 1024 -o "$ql_dir" "$1" >/dev/null 2>&1
-    mv "$ql_dir"/*.png "$2"
-    rm -rf "$ql_dir"
+  elif [ "$HOST" = "macos" ] && command -v sips >/dev/null 2>&1; then
+    # `sips` rasterizes the SVG at the requested size, keeps the transparency,
+    # and is part of macOS itself (see the header on why not `qlmanage`).
+    sips -s format png -z 1024 1024 "$1" --out "$2" >/dev/null
   else
     return 1
   fi
@@ -249,7 +325,7 @@ export_macos_icns() {
   local png iconset size doubled
   png="$ICON_WORK_DIR/icon-1024.png"
   if ! svg_to_png "$ICON_SRC" "$png"; then
-    warn "no SVG rasterizer found (looked for rsvg-convert, magick, qlmanage); the .app keeps the default icon"
+    warn "no SVG rasterizer found (looked for rsvg-convert, magick, sips); the .app keeps the default icon"
     return 1
   fi
   iconset="$ICON_WORK_DIR/icon.iconset"
@@ -409,7 +485,7 @@ build_platform() {
   case "$platform" in
     macos)
       if [ "$DRY_RUN" = "1" ]; then
-        say "would run: export a .icns from $ICON_SRC to $ICON_WORK_DIR/icon.icns (rsvg-convert or magick or qlmanage, then sips + iconutil)"
+        say "would run: export a .icns from $ICON_SRC to $ICON_WORK_DIR/icon.icns (rasterize with rsvg-convert, magick, or sips; then sips + iconutil)"
       else
         export_macos_icns || true
         new_marker
@@ -422,6 +498,7 @@ build_platform() {
         say "would run: plutil -replace/-insert CFBundleDocumentTypes -json '$TORRENT_DOCUMENT_TYPES_JSON' <Rustmission.app>/Contents/Info.plist"
         say "would run: codesign --force --sign - <Rustmission.app> && codesign --verify --strict <Rustmission.app>"
         say "would run: hdiutil create -volname Rustmission -srcfolder <staging: the patched Rustmission.app plus an /Applications symlink> -ov -format UDZO <the .dmg dx wrote>"
+        stage_artifacts macos
       else
         app="$(newest_macos_app)"
         # A `.app` that exists but is not patched would look fine and still
@@ -434,6 +511,7 @@ build_platform() {
         declare_macos_handlers "$app"
         sign_macos_app "$app"
         repack_macos_dmg "$app"
+        stage_artifacts macos
         list_artifacts
       fi
       ;;
@@ -442,6 +520,7 @@ build_platform() {
         new_marker
       fi
       run dx bundle --platform windows --release --target x86_64-pc-windows-msvc --package-types nsis
+      stage_artifacts windows
       if [ "$DRY_RUN" != "1" ]; then
         list_artifacts
       fi
@@ -451,6 +530,7 @@ build_platform() {
         new_marker
       fi
       run dx bundle --platform linux --release --package-types deb --package-types appimage
+      stage_artifacts linux
       if [ "$DRY_RUN" != "1" ]; then
         list_artifacts
       fi

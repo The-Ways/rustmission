@@ -15,6 +15,11 @@
 #   * pushing a tag that matches `v*`  -> builds and publishes that tag
 #   * running the workflow manually    -> builds and publishes `inputs.tag`
 #
+# The uploaded file names come from scripts/bundle.sh, which stages each
+# package into dist/ as `Rustmission_<version>_<os>-<arch>` (`.dmg`, or
+# `-setup.exe` for the installer), so the OS a package is for is in the name
+# the release shows (docs/DECISIONS.md, 2026-10-19).
+#
 # The update check in src/transmission/update.rs compares the release tag
 # against CARGO_PKG_VERSION, so the tag must be `v<Cargo.toml version>`
 # (`v0.1.0` for the current 0.1.0) for the "Update available" notice to fire.
@@ -120,13 +125,12 @@ jobs:
       - name: Bundle macOS
         run: bash scripts/bundle.sh macos
       - name: Collect the macOS packages
-        # `dx` nests the bundle under target/dx/<app>/bundle/<format>/..., so the
-        # DMGs are copied into one flat directory: the uploaded artifact, and the
-        # release job after it, then sees plain file names.
+        # scripts/bundle.sh already staged them into dist/ under the released
+        # names (`Rustmission_<version>_macos-<arch>.dmg`); this step only
+        # proves the upload will have something to send.
         run: |
           set -euo pipefail
-          mkdir -p dist
-          find target/dx -type f -name '*.dmg' -exec cp {} dist/ \;
+          test -n "$(ls -A dist)"
           ls -l dist
       - uses: actions/upload-artifact@v7
         with:
@@ -163,13 +167,12 @@ jobs:
       - name: Bundle Windows
         run: bash scripts/bundle.sh windows
       - name: Collect the Windows package
-        # Only the installer is copied, not the bare application executable the
-        # NSIS bundler also leaves under target/dx; flattening matches the macOS
-        # job so the release job sees plain file names.
+        # scripts/bundle.sh staged the installer into dist/ under the released
+        # name (`Rustmission_<version>_windows-x64-setup.exe`); the bare
+        # application executable the NSIS bundler also writes is not staged.
         run: |
           set -euo pipefail
-          mkdir -p dist
-          find target/dx -type f -name '*-setup.exe' -exec cp {} dist/ \;
+          test -n "$(ls -A dist)"
           ls -l dist
       - uses: actions/upload-artifact@v7
         with:
@@ -217,9 +220,9 @@ jobs:
 
             | Platform | Artefact |
             | --- | --- |
-            | macOS, Apple Silicon | `Rustmission_*_aarch64.dmg` |
-            | macOS, Intel | `Rustmission_*_x86_64.dmg` |
-            | Windows, 64-bit | `Rustmission_*_x64-setup.exe` |
+            | macOS, Apple Silicon | `Rustmission_*_macos-arm64.dmg` |
+            | macOS, Intel | `Rustmission_*_macos-x64.dmg` |
+            | Windows, 64-bit | `Rustmission_*_windows-x64-setup.exe` |
 
             The macOS builds are ad-hoc signed (not notarized), so Gatekeeper
             blocks the first launch: open the app once with right-click → **Open**,

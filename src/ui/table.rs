@@ -36,6 +36,13 @@ dioxus.send(el ? [el.clientHeight, el.clientWidth] : [0, 0]);
 "#;
 /// The gap kept between a popup and the window edge (FR-054).
 const MENU_MARGIN: f64 = 8.0;
+/// The context menu's size before — or without — the `DOM` measurement: what
+/// the stylesheet gives this fixed item list, a 220x397 border box, the same
+/// in debug and release builds. The first paint is placed with it, so a
+/// right-click always opens a visible menu inside the window even when the
+/// measurement never lands; a landed measurement only refines the placement
+/// (FR-054).
+const DEFAULT_MENU_SIZE: (f64, f64) = (220.0, 397.0);
 
 /// An in-flight column resize.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -351,28 +358,22 @@ fn RowContextMenu(x: f64, y: f64, close: EventHandler<()>) -> Element {
     let has_selection = !ids.is_empty() && connected;
     let only = state.selection.read().ordered().first().cloned();
 
-    // The measured menu size, and whether the measurement has run at all. The
-    // menu is kept hidden until then so it never paints at the raw pointer
-    // point before it is clamped into the window.
-    let mut menu_size = use_signal(|| None::<(f64, f64)>);
-    let mut measured = use_signal(|| false);
+    // The menu's size: the stylesheet's size until a measurement refines it.
+    // Whether the menu paints never depends on that measurement — the menu
+    // opens visible on the first paint, already clamped into the window with
+    // `DEFAULT_MENU_SIZE` (FR-054).
+    let mut menu_size = use_signal(|| DEFAULT_MENU_SIZE);
     use_effect(move || {
         spawn(async move {
             let mut eval = document::eval(MENU_MEASURE_SCRIPT);
             if let Ok(size) = eval.recv::<[f64; 2]>().await {
                 if size[0] > 0.0 && size[1] > 0.0 {
-                    menu_size.set(Some((size[1], size[0])));
+                    menu_size.set((size[1], size[0]));
                 }
             }
-            measured.set(true);
         });
     });
-    let (left, top) = menu_placement((x, y), menu_size().unwrap_or((0.0, 0.0)), window_size());
-    let visibility = if measured() {
-        ""
-    } else {
-        "visibility: hidden;"
-    };
+    let (left, top) = menu_placement((x, y), menu_size(), window_size());
 
     let send = {
         let commands = commands.clone();
@@ -395,7 +396,7 @@ fn RowContextMenu(x: f64, y: f64, close: EventHandler<()>) -> Element {
     rsx! {
         div {
             class: "menu menu--context",
-            style: "left: {left}px; top: {top}px; {visibility}",
+            style: "left: {left}px; top: {top}px;",
             button {
                 class: "menu__item",
                 disabled: !has_selection,
@@ -913,7 +914,7 @@ fn scroll_into_view(index: usize, scroll_top: &mut Signal<f64>, viewport: &Signa
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_value, menu_placement, MENU_MARGIN};
+    use super::{cell_value, menu_placement, DEFAULT_MENU_SIZE, MENU_MARGIN};
     use crate::format::SpeedUnit;
     use crate::persist::settings::ColumnKey;
     use crate::transmission::map::torrent_row;
@@ -1005,6 +1006,27 @@ mod tests {
         assert_eq!(
             menu_placement((100.0, 300.0), MENU, (1000.0, 500.0)),
             (100.0, MENU_MARGIN)
+        );
+    }
+
+    /// The fallback size has to place the menu like a measured one, because it
+    /// is the size the first paint — the paint that decides visibility — uses.
+    #[test]
+    fn the_default_size_places_the_first_paint_inside_the_window() {
+        let (left, top) = menu_placement((900.0, 700.0), DEFAULT_MENU_SIZE, VIEWPORT);
+        assert!(left >= MENU_MARGIN);
+        assert!(top >= MENU_MARGIN);
+        assert!(left + DEFAULT_MENU_SIZE.0 <= VIEWPORT.0 - MENU_MARGIN);
+        assert!(top + DEFAULT_MENU_SIZE.1 <= VIEWPORT.1 - MENU_MARGIN);
+    }
+
+    /// A window that has no size yet still gets a menu at the margin instead of
+    /// a negative or non-finite position.
+    #[test]
+    fn an_unmeasured_window_pins_the_menu_to_the_margin() {
+        assert_eq!(
+            menu_placement((100.0, 200.0), DEFAULT_MENU_SIZE, (0.0, 0.0)),
+            (MENU_MARGIN, MENU_MARGIN)
         );
     }
 }

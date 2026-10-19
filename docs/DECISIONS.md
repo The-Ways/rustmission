@@ -634,15 +634,17 @@ GitHub-hosted runner and attaches the artefacts to the GitHub Release for a
 
 | Runner | Artefact |
 | --- | --- |
-| `macos-15` (arm64) | `Rustmission_<version>_aarch64.dmg` |
-| `macos-15-intel` (x64) | `Rustmission_<version>_x86_64.dmg` |
-| `windows-latest` | `Rustmission_<version>_x64-setup.exe` |
+| `macos-15` (arm64) | `Rustmission_<version>_macos-arm64.dmg` |
+| `macos-15-intel` (x64) | `Rustmission_<version>_macos-x64.dmg` |
+| `windows-latest` | `Rustmission_<version>_windows-x64-setup.exe` |
 
 Every job runs `bash scripts/bundle.sh <platform>` unchanged, so the release is
-assembled by the same path a developer uses. The macOS DMG carries `dx`'s
-`Arch::as_str` architecture (`aarch64`, `x86_64`) while the NSIS installer uses
-its `windows_arch` (`x64`); the two differ for the same 64-bit target, and the
-README spells each out.
+assembled by the same path a developer uses. The DMGs originally carried `dx`'s
+`Arch::as_str` (`aarch64`, `x86_64`) while the NSIS installer carried its
+`windows_arch` (`x64`) - two vocabularies for the same 64-bit target, in names
+that never said which OS they were for. `scripts/bundle.sh` has renamed every
+package since 2026-10-19 (the entry below), so the release speaks one
+vocabulary: `macos-arm64`, `macos-x64`, `windows-x64`.
 
 The workflow installs the prebuilt `dx` 0.7.10 binary from the Dioxus release
 page instead of `cargo install dioxus-cli --locked`, which would recompile the
@@ -655,10 +657,12 @@ Two details are correctness, not polish. `rust-cache` restores all of `target/`,
 `target/dx` included, so each job deletes `target/dx` before bundling: without
 that, a DMG or installer from an earlier release would be uploaded next to the
 fresh ones, because the artefact name carries the version. And the Windows
-upload matches `*-setup.exe`, because the NSIS bundler also leaves the bare
-application executable under `target/dx`. Both platforms then copy their artefact
-into a flat `dist/` directory before upload, because `dx` nests it under
-`target/dx/<app>/bundle/<format>/...` and the release job wants plain file names.
+staging matches `*-setup.exe`, because the NSIS bundler also leaves the bare
+application executable under `target/dx`.
+`scripts/bundle.sh::stage_artifacts` copies the kept artefact into a flat,
+freshly emptied `dist/` under its release name, because `dx` nests it under
+`target/dx/<app>/bundle/<format>/...` and the release job wants plain file names
+(2026-10-19, below).
 
 A third, macOS-only detail surfaced on the first real run: `dx bundle` strips the
 release binary with `rust-objcopy`, which since 1.98 links `libLLVM.dylib`
@@ -911,3 +915,57 @@ request scope and once-per-reconcile cache. The live level grows to six tests:
 `the_file_count_matches_the_real_files_array_length` (the mapped count equals
 the `files` array length); both pass, and the level still adds nothing that
 outlives it.
+
+## 2026-10-19 - The context menu paints immediately, and the measurement only refines it (FR-054)
+
+`v0.1.3`'s row menu could open invisible. The 2026-10-18 flip-and-clamp change
+rendered the menu with `visibility: hidden` until the `document::eval` size
+measurement landed (`src/ui/table.rs`, `MENU_MEASURE_SCRIPT`), so a build or an
+environment in which that handshake never resolved left the menu mounted, laid
+out at the pointer, and permanently unpainted: a right-click looked like it did
+nothing, and the invisible `.menu-scrim` swallowed the click after it as well. A
+probe run on the release code could not reproduce the hang - the same
+`dioxus.send`/`recv` pair answered in debug and release builds, with the
+advertised `rect` and a correctly clamped position - and that is exactly the
+point: a control whose *visibility* depends on an asynchronous round trip can
+only be as reliable as the round trip, and a user-visible menu is the wrong
+place to depend on one.
+
+`DEFAULT_MENU_SIZE` (a `220x397` border box - the size the stylesheet gives this
+fixed item list, measured in both profiles) now places the first paint, so a
+right-click always opens a visible menu inside the window; the measurement, when
+it lands, only refines that position, and a measurement that never lands changes
+nothing. The menu no longer carries `visibility: hidden` in any state. The
+placement tests keep their existing cases and gain two more: the default size
+keeps the first paint inside the window, and a window that reports no size yet
+(`0x0`) still pins the corner at `MENU_MARGIN` rather than a negative or
+non-finite position.
+
+## 2026-10-19 - Release packages name their OS, and the macOS icon is rasterized with sips (T090; FR-131)
+
+Two packaging defects that a release shows but a build log does not.
+
+`dx` names a macOS DMG after the target triple (`Rustmission_0.1.3_aarch64.dmg`,
+`..._x86_64.dmg`) and the NSIS installer after its own architecture
+(`..._x64-setup.exe`), so the release offered downloads that never said which OS
+they run on, in two vocabularies that disagree for the same 64-bit target. The
+workflow copied whatever `find` matched under `target/dx` into `dist/`, so the
+names came straight from the bundler with no place to fix them.
+`scripts/bundle.sh::stage_artifacts` now owns the staging: it reads the version
+from `Cargo.toml`, empties `dist/`, and copies each package in as
+`Rustmission_<version>_macos-arm64.dmg`, `..._macos-x64.dmg`, or
+`..._windows-x64-setup.exe` (`..._linux-<arch>.deb` / `.AppImage` on Linux),
+with the architecture from the host - `arm64`/`x64`, never `aarch64`/`x86_64`.
+The workflow's collect steps only check that `dist/` is not empty, so a release
+and a local `bash scripts/bundle.sh <platform>` still produce the same names.
+`src/transmission/update.rs` reads only the release tag, so the update check
+never depended on the old names.
+
+The macOS icon was rasterized with `qlmanage -t -s 1024`, which renders a Quick
+Look *thumbnail*, not an image: the art came out about `437x437` inside a 1024px
+canvas, so the installed application icon did not reach its edges. `svg_to_png`
+now tries `rsvg-convert`, then `magick`, then `sips` - which rasterizes the SVG
+full-bleed at the requested size, keeps the alpha channel, and ships with macOS
+- and never `qlmanage`. Measured with `magick <file> -format '%@' info:` on the
+produced 1024px PNG, on the `.icns`, and on an iconset extracted back out of it:
+`1024x1024+0+0` and `512x512+0+0`, against `437x437+0+0` for the retired path.
