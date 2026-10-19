@@ -148,6 +148,39 @@ live_daemon 0+4 ignored, row_window 5, rpc_client 43, scope_guard 7, settings
 add_parse counts over the 2026-10-16 record comes from the fix commits
 `437efc5`/`5898419` this pass was branched from, not from the rewiring.
 
+## Window chrome on 2026-10-19
+
+The macOS window loses its title bar (`with_titlebar_transparent`,
+`with_title_hidden`, `with_fullsize_content_view`) and the action header takes
+its line, so the interface now begins at the top of the frame
+(`docs/ui.md` §Window chrome, `docs/DECISIONS.md` §2026-10-19). The title string
+itself is unchanged (`src/main.rs` still passes `WINDOW_TITLE`; only its drawing
+is off), so the M0 shell rows still hold.
+
+Verification used this record's probe method — the debug binary in a minimal
+`.app` bundle under a throwaway `HOME`, `scripts/mock_daemon.py` behind it, the
+window frontmost, captured with `screencapture -l<window id>` — because `dx` is
+still not installed and the change is a window property that only shows on a
+display.
+
+Observed on screen, windowed: the traffic lights span 12.5–65.5 pt and the
+header's first control (Start) begins at 90 pt (the 78 px `--titlebar-inset`
+reservation plus the row's own 12 px leading padding), so nothing overlaps; the
+row is one `--header-height` tall, spans the window, and is the page's first row
+instead of a strip under a system bar; the welcome route shows the application
+name on that row with its card centred below. In full screen (borderless, since
+the green button cannot be clicked synthetically) the app reported full screen,
+the root attribute flipped to `data-titlebar="plain"`, the reservation went to
+0 px, and the content began at the far left with no lights — the mapping the
+pure unit test pins
+(`platform::chrome::tests::only_a_macos_titlebar_reserves_the_corner`).
+
+Residuals, needing a human session: dragging the window by the header's empty
+parts, the double-click zoom, and the green button's native full screen
+(synthetic clicks are not scriptable on this machine; assistive access is
+denied). `cargo test`, `cargo clippy --all-targets -- -D warnings`, and
+`cargo fmt --all -- --check` are green on the change.
+
 ## M0 — App shell
 
 | Check | Status | Evidence |
@@ -429,3 +462,6 @@ The 2026-10-19 fix resolves F5. The live level grows to six `#[ignore]`d tests
 each), the hermetic suite passes with the new mapper, cell, sorting, and
 worker-scope tests, and `docs/DECISIONS.md` records the count derivation and the
 one recorded divergence from FR-090.
+
+The 2026-10-19 addendum records the window-chrome change's on-screen
+verification and its three interactive residuals.

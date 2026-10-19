@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use dioxus::desktop::tao::dpi::{LogicalPosition, LogicalSize};
 use dioxus::desktop::tao::event::Event;
+#[cfg(target_os = "macos")]
+use dioxus::desktop::tao::platform::macos::WindowBuilderExtMacOS;
 use dioxus::desktop::tao::window::WindowBuilder;
 use dioxus::desktop::{Config, WindowCloseBehaviour};
 use dioxus::prelude::*;
@@ -153,6 +155,11 @@ fn close_behaviour(close_to_tray: bool) -> WindowCloseBehaviour {
 /// has loaded, so `visible(false)` keeps it off screen until the tray - or a
 /// second launch - brings it back. On Linux, where no tray is offered, a
 /// second launch is the way back.
+///
+/// On macOS the window keeps its decorations but loses its title bar: the
+/// traffic lights stay, the title text goes, and the web view fills the frame
+/// so the application's own top row can sit on their line (docs/ui.md
+/// §Window chrome). Resizing and the green button are untouched.
 fn window_builder(settings: &Settings, background: bool) -> WindowBuilder {
     let bounds = &settings.window;
     let mut builder = WindowBuilder::new()
@@ -166,6 +173,13 @@ fn window_builder(settings: &Settings, background: bool) -> WindowBuilder {
             MIN_WINDOW_WIDTH as f64,
             MIN_WINDOW_HEIGHT as f64,
         ));
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_fullsize_content_view(true);
+    }
     if bounds.x != 0 || bounds.y != 0 {
         builder = builder.with_position(LogicalPosition::new(bounds.x as f64, bounds.y as f64));
     }

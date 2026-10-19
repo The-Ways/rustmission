@@ -990,3 +990,55 @@ measured with `getBoundingClientRect`: before, the two sections sat at
 `(12, 51)` and `(788, 2)` with four value spans at width `0`; after, they stack
 at `(12, 48)` and `(12, 150)` with every value on one line and the grid 1076px
 wide inside the 1100px pane.
+
+## 2026-10-19 - The macOS traffic lights float over the action header, and a JavaScript bridge carries drag and zoom (FR-056, FR-112, FR-114; docs/ui.md §Window chrome)
+
+The window kept the system title bar and the interface painted its own chrome
+below it, so the traffic lights sat on a line of their own and the action
+header framed a strip of nothing. A macOS window now reads like a Chrome
+window: `WindowBuilderExtMacOS::with_titlebar_transparent(true)`,
+`with_title_hidden(true)`, and `with_fullsize_content_view(true)` drop the
+title bar's paint, its text, and its reserved height, and the web view covers
+the whole frame. `.titlebar` (the `13. Window chrome` block in
+`assets/app.css`) is the window's title row in its place - one header row tall,
+full width, carrying the action header on `/torrents`, the application name on
+`/`, and the settings header while that layer is open.
+
+`--titlebar-inset` is the corner those lights occupy. macOS lays the three
+buttons out from 12.5 px, 23 px between centres on macOS 26, so they end at
+about 65.5 px; the row and the settings header reserve 78 px and then add their
+own padding, which is measured from this build rather than guessed, and keeps
+the first control clear of the green button. The reservation is not a constant:
+full screen takes the lights away with the rest of the chrome, so the root
+carries `data-titlebar="overlay"` while they float over the row and `"plain"`
+in every other case (`docs/design.md` §2), and `--titlebar-inset` follows it.
+Nothing in the component tree receives a window event, so the attribute is
+polled every 250 ms on macOS; the poll is what makes a green-button full
+screen, the View menu's toggle, and a restore all move the row.
+
+A title bar is also a drag handle, and wry implements neither
+`-webkit-app-region: drag` nor a draggable web view, so the drag cannot be
+asked of the web view at all. Two alternatives were rejected on behaviour, not
+size: `with_movable_by_window_background(true)` makes the *whole* window follow
+a press that missed a control, which would let the table's empty area drag the
+window out from under a row selection; an Objective-C subclass or a `CGEvent`
+monitor would need a new platform dependency for what
+`dioxus::desktop::window().window` already exposes.
+
+`src/ui/titlebar.rs` installs one page-side listener instead: a left mouse down
+on `[data-drag-region]` that did not land on a control is forwarded as a drag,
+a double click on one as a zoom. The listener is the `document::eval` bridge,
+and the window is driven from an effect rather than from the task that received
+the message, because `tao::Window::drag_window()` hands the window
+`NSApp.currentEvent` and therefore has to run on the event loop thread while
+the message may arrive on any worker. `src/platform/chrome.rs` holds both calls
+and makes them macOS-only; on the other platforms the attribute is `plain` and
+the bridge's messages reach no window call.
+
+Two consequences worth stating rather than discovering later. A double click on
+the row zooms and always means `set_maximized(!is_maximized)`, the Window menu's
+Zoom item, even when the system's "double click the title bar" preference says
+minimize or nothing; the preference is not read. And the drag is a hop - page
+listener, `document::eval`, a signal, an effect - so a press moves the window
+from the second frame of the gesture, the same hop Tauri's `startDragging`
+makes, not from the frame the press landed on.

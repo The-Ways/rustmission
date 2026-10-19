@@ -22,6 +22,7 @@ use crate::transmission::types::{
 use crate::ui::menu::MenuBar;
 use crate::ui::modals::ModalHost;
 use crate::ui::settings::SettingsLayer;
+use crate::ui::titlebar::use_titlebar_bridge;
 
 /// The application name, as the window title and menus spell it (FR-114).
 pub const APP_NAME: &str = "rustmission";
@@ -108,6 +109,12 @@ pub fn App() -> Element {
     // The tray: built once on targets that offer one, and it is what offers
     // Show and Quit while the window is hidden (FR-121 - FR-123).
     platform::tray::use_tray();
+
+    // The title row is the window's drag handle where the system title bar is
+    // gone (macOS), and this reports whether it has to reserve the traffic
+    // lights' corner (docs/ui.md §Window chrome).
+    use_titlebar_bridge();
+    let titlebar_overlay = platform::chrome::use_titlebar_overlay();
 
     // Closing hides the window while close-to-tray is on and quits when it is
     // off. `src/main.rs` starts the application with the same behaviour; this
@@ -244,12 +251,14 @@ pub fn App() -> Element {
         style { dangerous_inner_html: APP_CSS }
         div {
             // `.app-root` is the shell the stylesheet lays out; the data
-            // attributes drive the theme and the metric switches, and the
-            // overlays live inside it so they inherit both.
+            // attributes drive the theme, the metric switches, and the space
+            // the traffic lights take out of the title row on macOS; the
+            // overlays live inside it so they inherit all of them.
             class: if state.modal.read().is_some() { "app-root app-root--modal-open" } else { "app-root" },
             "data-theme": theme,
             "data-size": size,
             "data-sidebar": sidebar,
+            "data-titlebar": if *titlebar_overlay.read() { "overlay" } else { "plain" },
             Router::<Route> {}
             MenuBar {}
             ModalHost {}

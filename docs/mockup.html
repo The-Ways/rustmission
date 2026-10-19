@@ -361,8 +361,11 @@ input[readonly] { color:var(--text-muted); }
 <!-- ===================== stage 1: torrents route ===================== -->
 <div class="stage">
   <h2>/torrents — connected, details panel open</h2>
-  <p>Sidebar → action header → table → docked details → status footer, per docs/ui.md. The OS draws the
-     window frame and title bar; nothing here is a custom titlebar. Row status color comes from
+  <p>Sidebar → action header → table → docked details → status footer, per docs/ui.md. On macOS the
+     system draws the window frame and floats the traffic lights over the action header, which is why
+     that row is the window's own top row and reserves <span class="mono">--titlebar-inset</span>
+     (78 px) at its leading edge — this mockup draws the page without the system chrome. Row status
+     color comes from
      <span class="mono">--row-status</span>, set per row from the status mapping in docs/architecture.md.</p>
 
   <div class="app">

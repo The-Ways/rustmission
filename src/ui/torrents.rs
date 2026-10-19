@@ -1,8 +1,9 @@
 //! The torrents page layout (T031, T045, FR-038, FR-059).
 //!
-//! Composition, left to right and top to bottom: sidebar, action header,
-//! table, docked details panel, status footer. The action header belongs to
-//! US3 and the details body to US5; this module owns the frame they dock into.
+//! Composition, top to bottom: the window's title row (the action header),
+//! then sidebar and main column side by side - table, docked details panel,
+//! status footer. The action header belongs to US3 and the details body to
+//! US5; this module owns the frame they dock into.
 
 use dioxus::html::{HasFileData, ModifiersInteraction};
 use dioxus::prelude::*;
@@ -15,6 +16,7 @@ use crate::transmission::types::{Command, ConnectionState, TorrentAction};
 use crate::ui::details::DetailsPanel;
 use crate::ui::sidebar::Sidebar;
 use crate::ui::table::TorrentTable;
+use crate::ui::titlebar::TitleBar;
 
 /// The connected torrent list.
 #[component]
@@ -67,51 +69,58 @@ pub fn Torrents() -> Element {
                     }
                 }
             },
-            div { class: "torrents__sidebar",
-                Sidebar {}
-            }
-            div { class: "torrents__main",
-                if lost {
-                    div { class: "torrents__banner torrents__banner--lost", role: "status",
-                        "Connection lost!"
-                    }
-                } else if syncing {
-                    div { class: "torrents__banner torrents__banner--syncing", role: "status",
-                        "Synchronizing…"
-                    }
-                }
+            // The window's own top row: the action header sits on the
+            // traffic-light line where macOS hides the system title bar
+            // (docs/ui.md §Window chrome).
+            TitleBar {
                 ActionHeader {}
-                div { class: "torrents__table-wrap",
-                    if empty {
-                        div { class: "torrents__empty", "No torrents yet." }
-                    }
-                    TorrentTable {}
+            }
+            div { class: "torrents__body",
+                div { class: "torrents__sidebar",
+                    Sidebar {}
                 }
-                if details_open {
-                    DetailsPanel {}
-                }
-                footer { class: "torrents__footer",
-                    if let Some(version) = version {
-                        span { class: "torrents__version", "Transmission {version}" }
-                    }
-                    span { class: "torrents__totals torrents__totals--down",
-                        "↓ "
-                        b { "{down_text}" }
-                        if downloaded > 0 {
-                            " ({downloaded_text})"
+                div { class: "torrents__main",
+                    if lost {
+                        div { class: "torrents__banner torrents__banner--lost", role: "status",
+                            "Connection lost!"
+                        }
+                    } else if syncing {
+                        div { class: "torrents__banner torrents__banner--syncing", role: "status",
+                            "Synchronizing…"
                         }
                     }
-                    span { class: "torrents__totals torrents__totals--up",
-                        "↑ "
-                        b { "{up_text}" }
-                        if uploaded > 0 {
-                            " ({uploaded_text})"
+                    div { class: "torrents__table-wrap",
+                        if empty {
+                            div { class: "torrents__empty", "No torrents yet." }
                         }
+                        TorrentTable {}
                     }
-                    if let Some(free_text) = free_text {
-                        span { class: "torrents__free",
-                            "Free: "
-                            b { "{free_text}" }
+                    if details_open {
+                        DetailsPanel {}
+                    }
+                    footer { class: "torrents__footer",
+                        if let Some(version) = version {
+                            span { class: "torrents__version", "Transmission {version}" }
+                        }
+                        span { class: "torrents__totals torrents__totals--down",
+                            "↓ "
+                            b { "{down_text}" }
+                            if downloaded > 0 {
+                                " ({downloaded_text})"
+                            }
+                        }
+                        span { class: "torrents__totals torrents__totals--up",
+                            "↑ "
+                            b { "{up_text}" }
+                            if uploaded > 0 {
+                                " ({uploaded_text})"
+                            }
+                        }
+                        if let Some(free_text) = free_text {
+                            span { class: "torrents__free",
+                                "Free: "
+                                b { "{free_text}" }
+                            }
                         }
                     }
                 }

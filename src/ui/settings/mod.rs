@@ -35,7 +35,10 @@ pub fn SettingsLayer() -> Element {
 
     rsx! {
         div { class: "settings", role: "dialog", "aria-modal": "true", "aria-label": "Settings",
-            header { class: "settings__header",
+            // The layer covers the window, title row included, so its own
+            // header is the drag handle while it is open (docs/ui.md
+            // §Window chrome).
+            header { class: "settings__header", "data-drag-region": "true",
                 h2 { class: "settings__title", "Settings" }
                 button {
                     class: "btn btn--ghost settings__close",
