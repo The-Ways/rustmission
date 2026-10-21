@@ -13,8 +13,8 @@ use rustmission::persist::secrets::{
     account as account_of_server, indexer_account, MemorySecretStore, SecretStore, SERVICE,
 };
 use rustmission::persist::settings::{
-    load_from, save_to, Column, ColumnKey, IndexerProfile, ServerProfile, Settings,
-    TrustedCertificate, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    load_from, normalize_base_url, save_to, Column, ColumnKey, IndexerProfile, ServerProfile,
+    Settings, TrustedCertificate, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
 };
 
@@ -964,6 +964,52 @@ fn an_indexer_with_no_usable_url_is_dropped_on_load() {
     assert_eq!(indexer.api_path, "/api", "the default path is filled in");
     assert!(indexer.enabled, "a new indexer is enabled");
     assert_eq!(indexer.priority, 25, "the default priority is filled in");
+}
+
+#[test]
+fn a_base_url_keeps_only_the_origin_and_never_a_credential() {
+    // The endpoint is "{base}{api_path}", so a query or fragment on the base
+    // would land in the middle of the caps URL.
+    assert_eq!(
+        normalize_base_url("https://tracker.example.org/?x=1").as_deref(),
+        Some("https://tracker.example.org")
+    );
+    assert_eq!(
+        normalize_base_url("https://tracker.example.org/torznab#frag").as_deref(),
+        Some("https://tracker.example.org/torznab")
+    );
+    // A credential in the URL would be written to settings.json in plain text
+    // (SPEC.md non-negotiable 4), so the whole record is refused.
+    assert_eq!(
+        normalize_base_url("https://user:pass@tracker.example.org"),
+        None
+    );
+    assert_eq!(normalize_base_url("https://user@tracker.example.org"), None);
+    assert_eq!(
+        normalize_base_url("https://:pass@tracker.example.org"),
+        None
+    );
+}
+
+#[test]
+fn an_indexer_carrying_a_credential_in_its_url_is_dropped_on_load() {
+    let dir = temp_dir("indexers-credential");
+    let path = dir.join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "indexers": [
+                { "id": "creds", "base_url": "https://user:pass@tracker.example.org" },
+                { "id": "query", "base_url": "https://tracker.example.org?x=1" }
+            ]
+        }"#,
+    )
+    .expect("write");
+
+    let settings = load_from(&path).settings;
+    assert_eq!(settings.indexers.len(), 1, "{:?}", settings.indexers);
+    assert_eq!(settings.indexers[0].id, "query");
+    assert_eq!(settings.indexers[0].base_url, "https://tracker.example.org");
 }
 
 #[test]

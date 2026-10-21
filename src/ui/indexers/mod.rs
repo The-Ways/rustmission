@@ -10,8 +10,10 @@ pub mod form;
 use dioxus::prelude::*;
 
 use crate::app::IndexerCommands;
-use crate::indexer::types::{Command as IndexerCommand, IndexerState};
-use crate::persist::settings::{IndexerProfile, SettingsStore};
+use crate::indexer::types::{Command as IndexerCommand, IndexerCaps, IndexerState, Secret};
+use crate::persist::settings::{
+    IndexerProfile, SettingsStore, MAX_INDEXER_PRIORITY, MIN_INDEXER_PRIORITY,
+};
 use crate::route::Route;
 use crate::state::{persist, AppState};
 use crate::ui::indexers::form::{Draft, IndexerForm};
@@ -38,6 +40,26 @@ pub fn Indexers() -> Element {
 
     let profiles = state.settings.read().indexers.clone();
     let reported = state.indexers.read().clone();
+
+    // The page lists the order searches run in, which is the priority order,
+    // not the order the document happens to hold. Each row is given the ids
+    // above and below it so it can offer a move in that direction.
+    let mut ordered: Vec<IndexerProfile> = profiles.clone();
+    ordered.sort_by_key(|indexer| (indexer.priority, indexer.display_name()));
+    let rows: Vec<(IndexerProfile, Option<String>, Option<String>)> = ordered
+        .iter()
+        .enumerate()
+        .map(|(position, profile)| {
+            (
+                profile.clone(),
+                position
+                    .checked_sub(1)
+                    .and_then(|above| ordered.get(above))
+                    .map(|above| above.id.clone()),
+                ordered.get(position + 1).map(|below| below.id.clone()),
+            )
+        })
+        .collect();
 
     rsx! {
         div { class: "indexers",
@@ -76,11 +98,13 @@ pub fn Indexers() -> Element {
                         "A Torznab tracker is a search source. Every torrent is downloaded by Transmission."
                     }
                     div { class: "indexers__list",
-                        for profile in profiles.iter().cloned() {
+                        for (profile, up, down) in rows.iter().cloned() {
                             IndexerRow {
                                 key: "{profile.id}",
                                 profile: profile.clone(),
                                 state: reported.iter().find(|state| state.id == profile.id).cloned().unwrap_or_default(),
+                                up,
+                                down,
                                 on_edit: move |profile: IndexerProfile| editing.set(Some(Draft::from_profile(&profile))),
                                 on_delete: move |id: String| deleting.set(Some(id)),
                             }
@@ -109,7 +133,7 @@ pub fn Indexers() -> Element {
                             .0
                             .send(IndexerCommand::SetApiKey {
                                 indexer_id: id,
-                                api_key: None,
+                                api_key: Secret::none(),
                             });
                         deleting.set(None);
                     },
@@ -124,6 +148,10 @@ pub fn Indexers() -> Element {
 fn IndexerRow(
     profile: IndexerProfile,
     state: IndexerState,
+    /// The indexer one step above this one in the priority order, if any.
+    up: Option<String>,
+    /// The indexer one step below, if any.
+    down: Option<String>,
     on_edit: EventHandler<IndexerProfile>,
     on_delete: EventHandler<String>,
 ) -> Element {
@@ -142,12 +170,46 @@ fn IndexerRow(
         format!("{} categories", profile.categories.len())
     };
     let has_key = state.has_api_key;
+    let testing = state.testing;
 
-    // What the worker last heard from this tracker, if anything.
-    let health = match (&state.error, &state.caps) {
-        (Some(error), _) => Some((error.clone(), true)),
-        (None, Some(caps)) => Some((caps.summary(), false)),
-        (None, None) => None,
+    // What the worker last heard from this tracker, if anything. A test in
+    // flight is a state of its own: the row says so rather than showing the
+    // answer to the previous question.
+    let health = if testing {
+        Some(("Testing…".to_string(), false))
+    } else {
+        match (&state.error, &state.caps) {
+            (Some(error), _) => Some((error.clone(), true)),
+            (None, Some(caps)) => Some((caps_line(caps), false)),
+            (None, None) => None,
+        }
+    };
+
+    let can_move_up = up.is_some();
+    let can_move_down = down.is_some();
+    let raise = {
+        let store = store.clone();
+        let indexer_id = id.clone();
+        let neighbour = up.clone();
+        let mut app = app;
+        move |_| {
+            let Some(neighbour) = neighbour.clone() else {
+                return;
+            };
+            move_indexer(&mut app, &store, &indexer_id, &neighbour, -1);
+        }
+    };
+    let lower = {
+        let store = store.clone();
+        let indexer_id = id.clone();
+        let neighbour = down.clone();
+        let mut app = app;
+        move |_| {
+            let Some(neighbour) = neighbour.clone() else {
+                return;
+            };
+            move_indexer(&mut app, &store, &indexer_id, &neighbour, 1);
+        }
     };
 
     let edit_profile = profile.clone();
@@ -176,6 +238,24 @@ fn IndexerRow(
                 }
             }
             div { class: "indexers__row-actions",
+                div { class: "indexers__order",
+                    button {
+                        class: "btn btn--ghost btn--small",
+                        title: "Move up",
+                        "aria-label": "Move up",
+                        disabled: !can_move_up,
+                        onclick: raise,
+                        "↑"
+                    }
+                    button {
+                        class: "btn btn--ghost btn--small",
+                        title: "Move down",
+                        "aria-label": "Move down",
+                        disabled: !can_move_down,
+                        onclick: lower,
+                        "↓"
+                    }
+                }
                 label { class: "indexers__toggle",
                     input {
                         r#type: "checkbox",
@@ -199,10 +279,11 @@ fn IndexerRow(
                 }
                 button {
                     class: "btn btn--ghost btn--small",
+                    disabled: testing,
                     onclick: move |_| {
                         test_sender.send(IndexerCommand::Test {
                             profile: test_profile.clone(),
-                            api_key: None,
+                            api_key: Secret::none(),
                         });
                     },
                     "Test"
@@ -214,6 +295,140 @@ fn IndexerRow(
                 }
             }
         }
+    }
+}
+
+/// What the row says about a good answer: the caps summary followed by the
+/// first categories the tracker advertises, because the names are what the user
+/// recognises and the count alone says nothing about them.
+fn caps_line(caps: &IndexerCaps) -> String {
+    match caps.category_names() {
+        Some(names) => format!("{} · {names}", caps.summary()),
+        None => caps.summary(),
+    }
+}
+
+/// Move one indexer past the row above or below it and save.
+///
+/// The list is ordered by priority, so moving up means taking a number below the
+/// neighbour's. Exchanging the two numbers does that in the usual case. Two rows
+/// may also carry the same number, since a new indexer keeps the default of 25,
+/// and there an exchange would change nothing; the moved row steps one past the
+/// neighbour instead. Both edits stay inside 1..=50, the range the settings keep.
+fn move_indexer(
+    app: &mut AppState,
+    store: &SettingsStore,
+    moved: &str,
+    neighbour: &str,
+    direction: i8,
+) {
+    let mut settings = app.settings.read().clone();
+    reorder(&mut settings.indexers, moved, neighbour, direction);
+    persist(app, store, settings);
+}
+
+/// Put `moved` on the other side of `neighbour` in the priority order.
+fn reorder(indexers: &mut [IndexerProfile], moved: &str, neighbour: &str, direction: i8) {
+    let moved_at = indexers.iter().position(|indexer| indexer.id == moved);
+    let neighbour_at = indexers.iter().position(|indexer| indexer.id == neighbour);
+    let (Some(moved_at), Some(neighbour_at)) = (moved_at, neighbour_at) else {
+        return;
+    };
+    let moved_priority = indexers[moved_at].priority;
+    let neighbour_priority = indexers[neighbour_at].priority;
+    if moved_priority != neighbour_priority {
+        indexers[moved_at].priority = neighbour_priority;
+        indexers[neighbour_at].priority = moved_priority;
+    } else if direction < 0 {
+        indexers[moved_at].priority = neighbour_priority
+            .saturating_sub(1)
+            .max(MIN_INDEXER_PRIORITY);
+    } else {
+        indexers[moved_at].priority = (neighbour_priority + 1).min(MAX_INDEXER_PRIORITY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn indexer(id: &str, priority: u32) -> IndexerProfile {
+        IndexerProfile {
+            id: id.to_string(),
+            name: id.to_string(),
+            base_url: "https://tracker.example.org".to_string(),
+            api_path: "/api".to_string(),
+            enabled: true,
+            priority,
+            categories: Vec::new(),
+            tls_security: Default::default(),
+        }
+    }
+
+    fn priorities(indexers: &[IndexerProfile]) -> Vec<(&str, u32)> {
+        indexers
+            .iter()
+            .map(|indexer| (indexer.id.as_str(), indexer.priority))
+            .collect()
+    }
+
+    #[test]
+    fn moving_a_row_exchanges_its_priority_with_the_neighbours() {
+        let mut indexers = vec![indexer("first", 10), indexer("second", 20)];
+        reorder(&mut indexers, "second", "first", -1);
+        assert_eq!(priorities(&indexers), vec![("first", 20), ("second", 10)]);
+    }
+
+    #[test]
+    fn two_rows_sharing_a_priority_step_past_each_other() {
+        let mut indexers = vec![indexer("first", 25), indexer("second", 25)];
+        reorder(&mut indexers, "second", "first", -1);
+        assert_eq!(priorities(&indexers), vec![("first", 25), ("second", 24)]);
+
+        let mut indexers = vec![indexer("first", 25), indexer("second", 25)];
+        reorder(&mut indexers, "first", "second", 1);
+        assert_eq!(priorities(&indexers), vec![("first", 26), ("second", 25)]);
+    }
+
+    #[test]
+    fn a_move_stays_inside_the_range_the_settings_keep() {
+        let mut indexers = vec![indexer("first", 1), indexer("second", 1)];
+        reorder(&mut indexers, "second", "first", -1);
+        assert_eq!(priorities(&indexers), vec![("first", 1), ("second", 1)]);
+
+        let mut indexers = vec![indexer("first", 50), indexer("second", 50)];
+        reorder(&mut indexers, "first", "second", 1);
+        assert_eq!(priorities(&indexers), vec![("first", 50), ("second", 50)]);
+    }
+
+    #[test]
+    fn the_first_few_advertised_categories_are_named() {
+        let caps = IndexerCaps {
+            limits: Some(crate::indexer::types::CapsLimits {
+                max: 100,
+                default: 50,
+            }),
+            categories: vec![
+                crate::indexer::types::IndexerCategory {
+                    id: 2000,
+                    name: "Movies".to_string(),
+                },
+                crate::indexer::types::IndexerCategory {
+                    id: 5000,
+                    name: "TV".to_string(),
+                },
+            ],
+            ..IndexerCaps::default()
+        };
+        assert_eq!(
+            caps_line(&caps),
+            "Unnamed tracker - up to 100 results, 0 search modes, 2 categories · Movies, TV"
+        );
+        // With no categories names to show, the summary's count is the answer.
+        assert_eq!(
+            caps_line(&IndexerCaps::default()),
+            "Unnamed tracker - 0 search modes, 0 categories"
+        );
     }
 }
 

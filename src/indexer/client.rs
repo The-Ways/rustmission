@@ -19,7 +19,7 @@ use crate::indexer::error::{IndexerError, IndexerErrorKind};
 use crate::indexer::map::{caps_url, parse_caps, parse_error, parse_search, search_url};
 use crate::indexer::types::{IndexerCaps, Release, SearchRequest};
 use crate::persist::settings::{IndexerProfile, TlsSecurity};
-use crate::transmission::update::ensure_crypto_provider;
+use crate::runtime::ensure_crypto_provider;
 
 /// The user agent every request carries.
 pub const USER_AGENT: &str = concat!("rustmission/", env!("CARGO_PKG_VERSION"));
@@ -46,6 +46,12 @@ fn client(profile: &IndexerProfile) -> Result<&'static Client, IndexerError> {
             .timeout(REQUEST_TIMEOUT)
             .pool_max_idle_per_host(1)
             .danger_accept_invalid_certs(insecure)
+            .danger_accept_invalid_hostnames(insecure)
+            // A tracker answers at the address the user configured. Following
+            // a redirect would post the `apikey` query parameter to whatever
+            // host the answer names, so a 3xx is a failure, not a hop
+            // (docs/DECISIONS.md, 2026-10-20).
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| error.to_string())
     }
@@ -84,6 +90,9 @@ async fn get(profile: &IndexerProfile, url: String) -> Result<String, IndexerErr
         .await
         .map_err(|error| transport_error(&error))?;
     let status = response.status();
+    if status.is_redirection() {
+        return Err(redirect_error());
+    }
     let body = read_body(response).await?;
 
     if let Some(error) = parse_error(&body) {
@@ -119,8 +128,22 @@ async fn read_body(mut response: reqwest::Response) -> Result<String, IndexerErr
     })
 }
 
+/// The sentence for a tracker that answered with a redirect.
+///
+/// The address is deliberately not repeated: it is the tracker's, and the point
+/// of refusing is that this request is not going there.
+fn redirect_error() -> IndexerError {
+    IndexerError::with_detail(
+        IndexerErrorKind::Response,
+        "the tracker redirected the request",
+    )
+}
+
 /// A sentence for an HTTP status that carried no Torznab error document.
 fn status_error(status: StatusCode) -> IndexerError {
+    if status.is_redirection() {
+        return redirect_error();
+    }
     match status.as_u16() {
         401 | 403 => IndexerError::new(IndexerErrorKind::Authentication),
         429 => IndexerError::with_detail(IndexerErrorKind::Server, "request limit reached"),

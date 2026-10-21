@@ -148,11 +148,19 @@ fn a_release_with_only_a_base32_hash_still_has_a_magnet() {
     assert_eq!(third.download_url, None);
     match third.grab_link().expect("a grab link") {
         GrabLink::Magnet(magnet) => {
-            assert!(magnet.starts_with("magnet:?xt=urn:btih:"), "{magnet}");
-            assert_eq!(magnet.len(), "magnet:?xt=urn:btih:".len() + 40);
+            // The exact string, not just its shape: a byte-swapped or
+            // bit-shifted base32 decoder would still produce forty hex digits.
+            assert_eq!(
+                magnet,
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+            );
         }
         GrabLink::Url(url) => panic!("expected a magnet, got {url}"),
     }
+    assert_eq!(
+        magnet_from_hash("AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH").as_deref(),
+        Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+    );
 }
 
 #[test]

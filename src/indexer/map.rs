@@ -74,6 +74,19 @@ pub fn search_url(profile: &IndexerProfile, request: &SearchRequest) -> Option<S
     Some(url)
 }
 
+/// The page size to ask a tracker for.
+///
+/// The request's own limit wins unless the tracker's caps declare a smaller
+/// maximum: a tracker that advertises `max="100"` answers a `limit=500` with an
+/// error or a silently short page, so the caps clamp it. `0` stays `0`, which
+/// is the caller saying "send no `limit` parameter at all".
+pub fn effective_limit(requested: u32, caps: Option<&IndexerCaps>) -> u32 {
+    match caps.and_then(|caps| caps.max_results()) {
+        Some(max) if max > 0 => requested.min(max),
+        _ => requested,
+    }
+}
+
 /// A magnet link for a torrent info hash, in hex or base32.
 ///
 /// The hash is normalized to lowercase hex, which is what `btih` expects.
@@ -124,10 +137,16 @@ pub fn parse_error(xml: &str) -> Option<IndexerError> {
 }
 
 /// Read `<error>` out of a parsed document.
+///
+/// Only the root element counts. A search answer may legitimately mention an
+/// `<error>` somewhere inside it - a feed is not a schema, and a tracker that
+/// quotes one in a release description is still answering - so scanning every
+/// descendant would turn a body full of rows into a failed search with none.
 fn error_from(document: &Document<'_>) -> Option<IndexerError> {
-    let element = document
-        .descendants()
-        .find(|node| node.is_element() && node.tag_name().name() == "error")?;
+    let element = document.root_element();
+    if element.tag_name().name() != "error" {
+        return None;
+    }
     let code = element
         .attribute("code")
         .and_then(|value| value.trim().parse::<u32>().ok());
@@ -138,6 +157,7 @@ fn error_from(document: &Document<'_>) -> Option<IndexerError> {
         .trim()
         .to_string();
     let lowered = description.to_lowercase();
+    let names_key = lowered.contains("apikey") || lowered.contains("api key");
 
     if matches!(code, Some(100..=199)) {
         return Some(IndexerError::with_detail(
@@ -145,11 +165,25 @@ fn error_from(document: &Document<'_>) -> Option<IndexerError> {
             "the tracker rejected the key",
         ));
     }
+    // A missing parameter is a bad request. Only one that names the API key is
+    // an authentication failure; "Missing parameter: q" is what a query-less
+    // search earns and must not be reported as a missing key.
     if lowered.contains("missing parameter") {
-        return Some(IndexerError::with_detail(
-            IndexerErrorKind::Authentication,
-            "the tracker needs an API key",
-        ));
+        return Some(if names_key {
+            IndexerError::with_detail(
+                IndexerErrorKind::Authentication,
+                "the tracker needs an API key",
+            )
+        } else {
+            IndexerError::with_detail(
+                IndexerErrorKind::Server,
+                if description.is_empty() {
+                    "a parameter is missing".to_string()
+                } else {
+                    description
+                },
+            )
+        });
     }
     if lowered.contains("limit reached") || matches!(code, Some(500 | 501)) {
         return Some(IndexerError::with_detail(
@@ -161,7 +195,7 @@ fn error_from(document: &Document<'_>) -> Option<IndexerError> {
             },
         ));
     }
-    if lowered.contains("api key") || lowered.contains("apikey") {
+    if names_key {
         return Some(IndexerError::with_detail(
             IndexerErrorKind::Authentication,
             "the tracker rejected the key",
@@ -473,10 +507,65 @@ mod tests {
             magnet_from_hash(hex).as_deref(),
             Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
         );
+        // The exact bytes, not just a length: a byte-swapped or bit-shifted
+        // decoder produces a 20-byte hash that a length assertion accepts.
         let base32 = "AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH";
-        let decoded = base32_decode(base32).expect("base32");
-        assert_eq!(decoded.len(), 20);
-        assert!(magnet_from_hash(base32).is_some());
+        assert_eq!(
+            magnet_from_hash(base32).as_deref(),
+            Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+        );
+        // Padding and lowercase are both legal spellings of the same hash.
+        assert_eq!(
+            magnet_from_hash("aerukz4jvpg66ajdivtytk6n54asgrlh").as_deref(),
+            magnet_from_hash(base32).as_deref()
+        );
         assert_eq!(magnet_from_hash("nonsense"), None);
+    }
+
+    #[test]
+    fn the_page_size_stops_at_the_trackers_own_maximum() {
+        let no_caps = None;
+        assert_eq!(effective_limit(500, no_caps), 500);
+
+        let capped = IndexerCaps {
+            limits: Some(CapsLimits {
+                max: 100,
+                default: 50,
+            }),
+            ..IndexerCaps::default()
+        };
+        assert_eq!(effective_limit(500, Some(&capped)), 100);
+        assert_eq!(effective_limit(25, Some(&capped)), 25);
+        assert_eq!(effective_limit(0, Some(&capped)), 0);
+
+        let without_limits = IndexerCaps::default();
+        assert_eq!(effective_limit(500, Some(&without_limits)), 500);
+    }
+
+    #[test]
+    fn a_missing_parameter_that_names_no_key_is_not_an_authentication_failure() {
+        let error = parse_error(r#"<error code="200" description="Missing parameter: q" />"#)
+            .expect("an error");
+        assert_eq!(error.kind, IndexerErrorKind::Server);
+        assert_eq!(error.detail.as_deref(), Some("Missing parameter: q"));
+
+        let keyed = parse_error(r#"<error code="200" description="Missing parameter: apikey" />"#)
+            .expect("an error");
+        assert_eq!(keyed.kind, IndexerErrorKind::Authentication);
+    }
+
+    #[test]
+    fn an_error_element_inside_a_feed_is_not_an_error_document() {
+        let xml = r#"<rss><channel><item>
+            <title>An error report</title>
+            <description>&lt;error code="100"&gt;</description>
+        </item>
+        <error code="100" description="Invalid API Key" />
+        </channel></rss>"#;
+        // The root is `<rss>`, so this is a feed that happens to contain an
+        // `<error>` element, not a failed request.
+        assert!(parse_error(xml).is_none());
+        let releases = parse_search(xml, "id", "Tracker").expect("a feed");
+        assert_eq!(releases.len(), 1);
     }
 }

@@ -470,25 +470,27 @@ pub fn apply_indexer_event(mut state: AppState, event: IndexerEvent) {
             state.indexers.set(indexers);
         }
         IndexerEvent::SearchDone(outcome) => {
-            let failure = outcome.first_error();
+            // One sentence only when every tracker failed: a release list from
+            // one tracker means "no releases matched" is the honest answer for
+            // the others, and each failure is already on its own line.
+            let failure = if outcome.all_failed() {
+                outcome.first_error()
+            } else {
+                None
+            };
             let mut search = state.search.write();
             search.running = false;
             search.indexers = outcome.indexers;
             search.results = outcome.results;
-            // One sentence only when nothing came back at all; partial results
-            // carry their failures on the per-tracker lines instead.
-            search.error = if search.results.is_empty() {
-                failure
-            } else {
-                None
-            };
+            search.truncated = outcome.truncated;
+            search.error = failure;
         }
         IndexerEvent::KeyFailed { message, .. } => {
             tracing::warn!(%message, "the tracker key could not be stored");
             state.notify(
                 NoticeKind::Warning,
                 "Could not save the tracker key",
-                "The key was not written to the system keychain, so searches will                  keep asking for it."
+                "The key was not written to the system keychain, so searches will keep asking for it."
                     .to_string(),
             );
         }

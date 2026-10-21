@@ -47,6 +47,7 @@ pub fn SearchOverlay() -> Element {
         .count();
     let indexers = state.indexers.read().clone();
     let categories = categories_of(&indexers);
+    let kinds = kinds_of(&indexers);
 
     let search_sender = indexer_commands.0.clone();
     let enter_sender = indexer_commands.0.clone();
@@ -98,7 +99,7 @@ pub fn SearchOverlay() -> Element {
                                 state.search.write().kind = kind;
                             }
                         },
-                        for kind in SearchKind::ALL {
+                        for kind in kinds.iter().copied() {
                             option { value: "{kind.query_value()}", "{kind.label()}" }
                         }
                     }
@@ -120,7 +121,9 @@ pub fn SearchOverlay() -> Element {
                     }
                     button {
                         class: "btn btn--primary tsearch__go",
-                        disabled: search.running || enabled == 0,
+                        disabled: search.running
+                            || enabled == 0
+                            || search.query.trim().is_empty(),
                         onclick: move |_| run_search(&mut state, &search_sender),
                         if search.running { "Searching…" } else { "Search" }
                     }
@@ -144,7 +147,7 @@ pub fn SearchOverlay() -> Element {
                     }
                 } else if search.is_empty() {
                     div { class: "tsearch__empty",
-                        p { "Search {enabled} enabled " }
+                        p { "Search {enabled} enabled trackers" }
                         p { "Trackers answer with release metadata only; Add hands the magnet or .torrent to Transmission." }
                     }
                 } else if let Some(error) = &search.error {
@@ -153,7 +156,7 @@ pub fn SearchOverlay() -> Element {
                     div { class: "tsearch__list",
                         for release in search.results.iter().cloned() {
                             ReleaseRow {
-                                key: "{release.guid}",
+                                key: "{release.indexer_id}:{release.guid}:{release.size_bytes.unwrap_or(0)}",
                                 release,
                             }
                         }
@@ -161,6 +164,9 @@ pub fn SearchOverlay() -> Element {
                 }
 
                 div { class: "tsearch__status",
+                    if let Some(truncation) = search.truncated {
+                        span { class: "tsearch__line tsearch__line--note", "{truncation.sentence()}" }
+                    }
                     for line in search.indexers.iter() {
                         span {
                             key: "{line.indexer_id}",
@@ -180,11 +186,25 @@ pub fn SearchOverlay() -> Element {
 
 /// Ask every enabled tracker for what the query field says.
 fn run_search(state: &mut AppState, sender: &IndexerCommandsSender) {
+    let kinds = kinds_of(&state.indexers.read());
     let request = {
         let search = state.search.read();
+        let query = search.query.trim().to_string();
+        // A query-less search is not a search: Torznab answers it with "missing
+        // parameter: q", which reads as a broken tracker rather than an empty
+        // box. The button is disabled for the same reason.
+        if query.is_empty() {
+            return;
+        }
         SearchRequest {
-            query: search.query.trim().to_string(),
-            kind: search.kind,
+            query,
+            // The chosen kind may have been offered by a tracker that has since
+            // gone; asking for one it advertises keeps the answer a list.
+            kind: if kinds.contains(&search.kind) {
+                search.kind
+            } else {
+                kinds.first().copied().unwrap_or_default()
+            },
             categories: search.category.into_iter().collect(),
             ..SearchRequest::default()
         }
@@ -303,6 +323,36 @@ fn categories_of(indexers: &[IndexerState]) -> Vec<IndexerCategory> {
 }
 
 /// The search kind a `<select>` value names.
+/// The kinds the trackers whose caps are known actually implement.
+///
+/// A Torznab caps document lists the searches a tracker answers (`modes`);
+/// offering "Books" to a tracker that only searches films sends a request it
+/// rejects. Until any caps have arrived every kind is offered, because a
+/// narrower guess would hide the search the user came for.
+fn kinds_of(indexers: &[IndexerState]) -> Vec<SearchKind> {
+    let mut kinds: Vec<SearchKind> = Vec::new();
+    for state in indexers {
+        let Some(caps) = &state.caps else {
+            continue;
+        };
+        for kind in &caps.modes {
+            if !kinds.contains(kind) {
+                kinds.push(*kind);
+            }
+        }
+    }
+    if kinds.is_empty() {
+        return SearchKind::ALL.to_vec();
+    }
+    kinds.sort_by_key(|kind| {
+        SearchKind::ALL
+            .iter()
+            .position(|candidate| candidate == kind)
+            .unwrap_or(0)
+    });
+    kinds
+}
+
 fn kind_from_value(value: &str) -> Option<SearchKind> {
     SearchKind::ALL
         .into_iter()
@@ -351,6 +401,45 @@ mod tests {
     fn a_tracker_without_caps_offers_no_category() {
         let indexers = vec![IndexerState::default()];
         assert!(categories_of(&indexers).is_empty());
+    }
+
+    #[test]
+    fn only_the_kinds_the_trackers_advertise_are_offered() {
+        let indexers = vec![
+            state_with(Vec::new()),
+            IndexerState {
+                id: "b".to_string(),
+                caps: Some(IndexerCaps {
+                    modes: vec![SearchKind::Tv, SearchKind::Movie],
+                    ..IndexerCaps::default()
+                }),
+                ..IndexerState::default()
+            },
+        ];
+        // Sorted into the order the select draws them, and a kind only one
+        // tracker advertises is still offered.
+        assert_eq!(kinds_of(&indexers), vec![SearchKind::Movie, SearchKind::Tv]);
+    }
+
+    #[test]
+    fn every_kind_is_offered_before_any_caps_have_arrived() {
+        assert_eq!(kinds_of(&[]), SearchKind::ALL.to_vec());
+        assert_eq!(
+            kinds_of(&[IndexerState::default()]),
+            SearchKind::ALL.to_vec()
+        );
+    }
+
+    #[test]
+    fn a_kind_no_tracker_advertises_is_not_one_that_was_asked_for() {
+        let kinds = [SearchKind::Movie];
+        let chosen = SearchKind::Book;
+        let effective = if kinds.contains(&chosen) {
+            chosen
+        } else {
+            kinds.first().copied().unwrap_or_default()
+        };
+        assert_eq!(effective, SearchKind::Movie);
     }
 
     #[test]

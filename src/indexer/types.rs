@@ -6,6 +6,7 @@
 //! daemon on its own.
 
 use crate::persist::settings::IndexerProfile;
+use std::fmt;
 
 /// Which Torznab search mode to ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -137,6 +138,44 @@ impl IndexerCaps {
             None => format!("{name} - {modes} search modes, {categories} categories"),
         }
     }
+
+    /// The first few advertised category names, for a one-glance summary.
+    ///
+    /// Three names and a "+n more" tail. `None` when the tracker advertised
+    /// none, so the caller falls back to the count `summary` already carries.
+    pub fn category_names(&self) -> Option<String> {
+        /// How many names fit before the tail takes over.
+        const SHOWN: usize = 3;
+
+        if self.categories.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = self
+            .categories
+            .iter()
+            .map(|category| category.name.trim())
+            .filter(|name| !name.is_empty())
+            .take(SHOWN)
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let remaining = self
+            .categories
+            .iter()
+            .filter(|category| !category.name.trim().is_empty())
+            .count()
+            .saturating_sub(names.len());
+        if remaining > 0 {
+            return Some(format!("{}, +{remaining} more", names.join(", ")));
+        }
+        Some(names.join(", "))
+    }
+
+    /// The largest page this tracker will honour, when it said.
+    pub fn max_results(&self) -> Option<u32> {
+        self.limits.map(|limits| limits.max)
+    }
 }
 
 /// A release a tracker offered.
@@ -226,6 +265,12 @@ pub struct IndexerState {
     pub caps: Option<IndexerCaps>,
     /// The last failure, if the last test failed.
     pub error: Option<String>,
+    /// True while a capabilities fetch for this indexer is in flight.
+    ///
+    /// The form disables its Test button on it: a tracker can take half a
+    /// minute to answer, and pressing Test again would only queue another
+    /// request the worker is going to ignore.
+    pub testing: bool,
 }
 
 /// How one indexer answered a search.
@@ -248,6 +293,8 @@ pub struct SearchOutcome {
     pub results: Vec<Release>,
     /// One line per tracker that was asked.
     pub indexers: Vec<IndexerSearchState>,
+    /// Set when the row cap dropped releases the trackers did return.
+    pub truncated: Option<Truncation>,
 }
 
 impl SearchOutcome {
@@ -262,6 +309,29 @@ impl SearchOutcome {
     }
 }
 
+/// What one search dropped on the floor, if anything.
+///
+/// The row cap is an interface budget, not a tracker answer, so the overlay has
+/// to be able to say it truncated rather than pretend the list is everything a
+/// tracker had (docs/ui.md §Tracker search overlay).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Truncation {
+    /// The number of releases that fit.
+    pub kept: usize,
+    /// How many there were before the cap.
+    pub total: usize,
+}
+
+impl Truncation {
+    /// 500 kept out of 1300 reads "showing the first 500 of 1300 releases".
+    pub fn sentence(self) -> String {
+        format!(
+            "Showing the first {} of {} releases.",
+            self.kept, self.total
+        )
+    }
+}
+
 /// A shipped Torznab endpoint the add form offers as a starting point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preset {
@@ -271,6 +341,49 @@ pub struct Preset {
     pub base_url: &'static str,
     /// The API path to prefill.
     pub api_path: &'static str,
+}
+
+/// An API key on its way to or from the worker.
+///
+/// Wrapped rather than passed as a bare `Option<String>` so the one place a key
+/// could escape a debug line is closed: [`Command`] derives `Debug`, and a
+/// `{:?}` of a command is the sort of thing a future notice or log line picks
+/// up without thinking. The `Debug` output is `<redacted>` and says nothing
+/// about whether a key is present.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Secret(Option<String>);
+
+impl Secret {
+    /// A key as typed. Surrounding space is dropped, and an all-blank key is
+    /// no key at all, so every caller treats "   " the same way.
+    pub fn new(key: Option<String>) -> Self {
+        let key = key.map(|key| key.trim().to_string());
+        match key {
+            Some(key) if !key.is_empty() => Self(Some(key)),
+            _ => Self(None),
+        }
+    }
+
+    /// A key nobody typed: the worker falls back to the keychain.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    /// The key, if there is one.
+    pub fn as_deref(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// Take the key out, for the keychain call that consumes it.
+    pub fn into_inner(self) -> Option<String> {
+        self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("<redacted>")
+    }
 }
 
 /// A message for the indexer worker.
@@ -283,14 +396,14 @@ pub enum Command {
         /// The settings profile id.
         indexer_id: String,
         /// `Some` stores, `None` deletes.
-        api_key: Option<String>,
+        api_key: Secret,
     },
     /// Ask a tracker for its capabilities. The profile may be unsaved.
     Test {
         /// The profile as the form currently holds it.
         profile: IndexerProfile,
         /// A key typed into the form; `None` reuses the stored one.
-        api_key: Option<String>,
+        api_key: Secret,
     },
     /// Search every enabled tracker, or the listed ones.
     Search {
@@ -427,5 +540,112 @@ mod tests {
         assert_eq!(release.duplicate_key(), "hash:abcdef");
         release.info_hash = None;
         assert_eq!(release.duplicate_key(), "title:some.release:10");
+    }
+
+    #[test]
+    fn a_key_a_debug_line_prints_is_redacted() {
+        let command = Command::Test {
+            profile: crate::persist::settings::IndexerProfile::default(),
+            api_key: Secret::new(Some("secret-key-1234".to_string())),
+        };
+        let printed = format!("{command:?}");
+        assert!(!printed.contains("secret-key-1234"), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
+    }
+
+    #[test]
+    fn a_blank_key_is_no_key() {
+        assert_eq!(Secret::new(Some("   ".to_string())).as_deref(), None);
+        assert_eq!(Secret::new(None).as_deref(), None);
+        assert_eq!(
+            Secret::new(Some("  key  ".to_string())).as_deref(),
+            Some("key")
+        );
+    }
+
+    #[test]
+    fn a_caps_summary_names_the_first_few_categories() {
+        let caps = IndexerCaps {
+            categories: ["Movies", "TV/HD", "Music", "Books", "Audio"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| IndexerCategory {
+                    id: 1000 + index as u32,
+                    name: name.to_string(),
+                })
+                .collect(),
+            ..IndexerCaps::default()
+        };
+        assert_eq!(
+            caps.category_names().as_deref(),
+            Some("Movies, TV/HD, Music, +2 more")
+        );
+
+        let two = IndexerCaps {
+            categories: caps.categories[..2].to_vec(),
+            ..IndexerCaps::default()
+        };
+        assert_eq!(two.category_names().as_deref(), Some("Movies, TV/HD"));
+
+        assert_eq!(IndexerCaps::default().category_names(), None);
+    }
+
+    #[test]
+    fn a_truncated_answer_says_what_it_fits() {
+        assert_eq!(
+            Truncation {
+                kept: 500,
+                total: 1300
+            }
+            .sentence(),
+            "Showing the first 500 of 1300 releases."
+        );
+    }
+
+    #[test]
+    fn a_search_error_belongs_to_every_tracker_failing_together() {
+        let answered = SearchOutcome {
+            results: Vec::new(),
+            indexers: vec![
+                IndexerSearchState {
+                    indexer_id: "a".to_string(),
+                    indexer_name: "A".to_string(),
+                    count: 0,
+                    error: None,
+                },
+                IndexerSearchState {
+                    indexer_id: "b".to_string(),
+                    indexer_name: "B".to_string(),
+                    count: 0,
+                    error: Some("The tracker is unavailable.".to_string()),
+                },
+            ],
+            truncated: None,
+        };
+        // One tracker answered, so an empty list means "no releases matched",
+        // not "the search failed".
+        assert!(!answered.all_failed());
+        assert!(answered.first_error().is_some());
+
+        let failed = SearchOutcome {
+            indexers: vec![
+                IndexerSearchState {
+                    indexer_id: "a".to_string(),
+                    indexer_name: "A".to_string(),
+                    count: 0,
+                    error: Some("The tracker rejected the API key.".to_string()),
+                },
+                IndexerSearchState {
+                    indexer_id: "b".to_string(),
+                    indexer_name: "B".to_string(),
+                    count: 0,
+                    error: Some("The tracker is unavailable.".to_string()),
+                },
+            ],
+            ..SearchOutcome::default()
+        };
+        assert!(failed.all_failed());
+        // Asking nobody is not the same as everybody failing.
+        assert!(!SearchOutcome::default().all_failed());
     }
 }

@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 
 use crate::app::IndexerCommands;
 use crate::indexer::catalog::PRESETS;
-use crate::indexer::types::Command as IndexerCommand;
+use crate::indexer::types::{Command as IndexerCommand, Secret};
 use crate::persist::settings::{
     IndexerProfile, SettingsStore, TlsSecurity, MAX_INDEXER_PRIORITY, MIN_INDEXER_PRIORITY,
 };
@@ -126,6 +126,14 @@ impl Draft {
         if crate::persist::settings::normalize_base_url(&self.base_url).is_none() {
             return Some("Enter the tracker URL, for example https://tracker.example.org.");
         }
+        // A field that does not parse used to become 1 through `unwrap_or`,
+        // which is the number that means "ask me first" - the opposite of what
+        // the person typing "abc" meant. Say so rather than saving a guess; the
+        // settings still clamp the number on load.
+        match self.priority.trim().parse::<u32>() {
+            Ok(priority) if (MIN_INDEXER_PRIORITY..=MAX_INDEXER_PRIORITY).contains(&priority) => {}
+            _ => return Some("Enter a priority from 1 to 50."),
+        }
         None
     }
 }
@@ -162,6 +170,10 @@ pub fn IndexerForm(draft: Draft, on_done: EventHandler<()>) -> Element {
         .find(|state| state.id == id)
         .cloned();
 
+    // A test in flight is drawn from the worker's report, so a second press is
+    // not offered: the worker ignores the duplicate anyway.
+    let testing = reported.as_ref().is_some_and(|state| state.testing);
+
     let save = {
         let indexer_commands = indexer_commands.clone();
         move |_| {
@@ -184,7 +196,7 @@ pub fn IndexerForm(draft: Draft, on_done: EventHandler<()>) -> Element {
             if draft.touches_key() {
                 indexer_commands.0.send(IndexerCommand::SetApiKey {
                     indexer_id: profile.id.clone(),
-                    api_key: draft.key_value(),
+                    api_key: Secret::new(draft.key_value()),
                 });
             }
             indexer_commands.0.send(IndexerCommand::Refresh);
@@ -203,7 +215,7 @@ pub fn IndexerForm(draft: Draft, on_done: EventHandler<()>) -> Element {
             error.set(None);
             indexer_commands.0.send(IndexerCommand::Test {
                 profile: draft.to_profile(),
-                api_key: draft.key_value(),
+                api_key: Secret::new(draft.key_value()),
             });
         }
     };
@@ -362,7 +374,12 @@ pub fn IndexerForm(draft: Draft, on_done: EventHandler<()>) -> Element {
                     }
                 }
                 footer { class: "modal__footer",
-                    button { class: "btn btn--ghost", onclick: test, "Test connection" }
+                    button {
+                        class: "btn btn--ghost",
+                        disabled: testing,
+                        onclick: test,
+                        if testing { "Testing…" } else { "Test connection" }
+                    }
                     span { class: "modal__spacer" }
                     button { class: "btn btn--ghost", onclick: move |_| on_done.call(()), "Cancel" }
                     button { class: "btn btn--primary", onclick: save, "Save" }
@@ -383,6 +400,40 @@ mod tests {
         assert_eq!(parse_categories(""), Vec::<u32>::new());
         assert_eq!(parse_categories("movies, 2000"), vec![2000]);
         assert_eq!(parse_categories("2000,2000"), vec![2000]);
+    }
+
+    #[test]
+    fn a_priority_that_is_not_a_number_blocks_the_save() {
+        let draft = Draft {
+            base_url: "tracker.example.org".to_string(),
+            priority: "abc".to_string(),
+            ..Draft::default()
+        };
+        assert_eq!(draft.validate(), Some("Enter a priority from 1 to 50."));
+        for number in ["0", "51", "1000", "-3", "2.5"] {
+            let draft = Draft {
+                base_url: "tracker.example.org".to_string(),
+                priority: number.to_string(),
+                ..Draft::default()
+            };
+            assert_eq!(
+                draft.validate(),
+                Some("Enter a priority from 1 to 50."),
+                "{number}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_priority_inside_the_range_saves() {
+        for number in ["1", "25", "50"] {
+            let draft = Draft {
+                base_url: "tracker.example.org".to_string(),
+                priority: number.to_string(),
+                ..Draft::default()
+            };
+            assert_eq!(draft.validate(), None, "{number}");
+        }
     }
 
     #[test]

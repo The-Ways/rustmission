@@ -116,7 +116,12 @@ never reaches this document. Deleting an indexer deletes that account.
 Normalize on load:
 
 - `base_url` is trimmed; a value with no `://` is given `https://`; the trailing `/` is removed. A
-  blank URL, a scheme other than http/https, or a host-less URL drops the whole indexer.
+  blank URL, a scheme other than http/https, or a host-less URL drops the whole indexer. Only the
+  origin survives: a `?query` or `#fragment` is cleared, because the request URL is built as
+  `{base_url}{api_path}` and `https://host/?x=1` would otherwise become
+  `https://host/?x=1/api?t=caps`. A URL carrying a username or password drops the indexer as well —
+  the settings document is plain JSON, and a credential in it would be a plaintext secret
+  (`SPEC.md`, non-negotiable 4). Keys belong in the keychain.
 - `api_path` gets a leading `/` and loses its trailing one; blank becomes `/api`.
 - `name` is trimmed, and a blank name falls back to the URL host.
 - `priority` is clamped to 1–50 (default 25). Lower is asked first.

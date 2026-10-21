@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 
-use crate::indexer::types::{IndexerSearchState, IndexerState, Release, SearchKind};
+use crate::indexer::types::{IndexerSearchState, IndexerState, Release, SearchKind, Truncation};
 use crate::persist::settings::{
     ColumnKey, DisplaySize, ServerProfile, Settings, SettingsStore, SortKind, StartupMode, Theme,
     UploadDefaults,
@@ -370,6 +370,8 @@ pub struct SearchUi {
     pub indexers: Vec<IndexerSearchState>,
     /// The one sentence shown when every tracker failed.
     pub error: Option<String>,
+    /// How many rows the answer held beyond the cap the overlay shows, if any.
+    pub truncated: Option<Truncation>,
 }
 
 impl SearchUi {

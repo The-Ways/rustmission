@@ -790,6 +790,12 @@ pub const DEFAULT_API_PATH: &str = "/api";
 /// A user types `tracker.example.org` as often as `https://tracker.example.org`,
 /// so a missing scheme means https. A trailing slash is dropped because the API
 /// path always starts with one.
+///
+/// The query and fragment are cleared, and a URL that carries a credential is
+/// refused outright. The endpoint is built by appending the API path, so
+/// `https://h/?x=1` would become `https://h/?x=1/api?t=caps`, and a
+/// `user:pass@host` base URL would write a plaintext password into
+/// settings.json, which SPEC.md's fourth non-negotiable forbids.
 pub fn normalize_base_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -807,6 +813,14 @@ pub fn normalize_base_url(raw: &str) -> Option<String> {
     if url.host_str().unwrap_or_default().is_empty() {
         return None;
     }
+    // `username()` is Some("") for `https://@host`, which still says the person
+    // meant to send a credential; either half being present is a refusal.
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let mut url = url;
+    url.set_query(None);
+    url.set_fragment(None);
     let normalized = url.as_str().trim_end_matches('/').to_string();
     if normalized.is_empty() {
         return None;

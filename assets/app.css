@@ -1194,6 +1194,10 @@ input, select, textarea {
 .indexers__row-actions {
   flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-3);
 }
+/* The two priority arrows stay together, apart from the other row actions. */
+.indexers__order {
+  display: flex; align-items: center; gap: var(--space-1);
+}
 .indexers__toggle {
   display: inline-flex; align-items: center; gap: var(--space-2); color: var(--fg-muted);
   font-size: var(--fs-meta); cursor: pointer;
@@ -1304,4 +1308,8 @@ input, select, textarea {
 }
 .tsearch__line--bad {
   color: var(--danger);
+}
+/* The truncation line: a note about the list, not a tracker's answer. */
+.tsearch__line--note {
+  font-style: italic;
 }

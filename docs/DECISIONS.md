@@ -1199,3 +1199,60 @@ and no bytes were copied from the Prowlarr repository, which is GPL-3.0 while
 this program is MIT. The live-tracker checks in `docs/validation.md` are
 marked MISS for the same reason and must be re-run by a user with a reachable
 tracker.
+
+## 2026-10-20 - An indexer request is never redirected (src/indexer/client.rs)
+
+`reqwest` follows redirects by default, and the rebuild is not the problem: the
+`apikey` parameter sits in the query string of the request URL, so a tracker
+that answered `302 Location: https://elsewhere.example` would send the next
+request - the key included - to a host the user never configured. A tracker has
+no business redirecting an API call, and the app cannot tell a load-balancer
+hop from a hostile redirect.
+
+Both clients in `src/indexer/client.rs` therefore build with
+`.redirect(reqwest::redirect::Policy::none())`, and a 3xx answer is mapped in
+the status path onto `IndexerErrorKind::Response` with the detail "the tracker
+redirected the request". The user is told what happened, the key stays where it
+was entered, and no message repeats the URL - the same rule the rest of the
+indexer error vocabulary follows. The Transmission client keeps the default
+policy: it talks to a daemon the user runs, on an address the user typed, and
+`docs/DECISIONS.md` already records that a redirect there is the user's own
+proxy.
+
+## 2026-10-20 - Capabilities are fetched in the background on refresh (src/indexer/session.rs)
+
+Caps were fetched only by the manager's Test button and lived in the worker's
+memory, so in every fresh process no caps existed until someone pressed Test:
+the overlay's category select offered nothing and `/indexers` said "Not tested
+yet" for every row, however many times the app had searched those trackers.
+Caps are the only thing that says which search modes and categories a tracker
+actually supports, so an app that searches without them is guessing.
+
+`refresh()` now starts one `client::fetch_caps` for every enabled indexer that
+has no caps and no recorded failure. They run on the shared runtime
+(`src/runtime.rs`), acquire from the same `SEARCH_CONCURRENCY` semaphore the
+searches use, and post their answer back to the worker loop as a `Notice`
+rather than writing the maps from another task. Refresh is sent when the
+overlay opens and after every save or Test, so a simple "no caps, fetch now"
+rule would dial an unreachable tracker on every one of those; an `attempted`
+map keyed by indexer id records the address a fetch was tried at, and an
+indexer is retried only when its address or TLS setting changes. An explicit
+Test, or a new key, clears that record, so the user's own retry always wins
+over the bookkeeping.
+
+## 2026-10-20 - The rustls provider is installed from src/runtime.rs (src/runtime.rs)
+
+`ensure_crypto_provider` lived in `src/transmission/update.rs`, and
+`src/indexer/client.rs` imported it from there. The function has nothing to do
+with the daemon - it installs the process-wide rustls provider that
+`rustls-no-provider` leaves unset - so the import made the tracker layer depend
+on the Transmission layer for a fact about the whole process. When the two
+workers were separated (see the entry above), that import was the one line
+where the separation still leaked.
+
+The function is now `pub(crate) fn ensure_crypto_provider()` in
+`src/runtime.rs`, next to `runtime()`, because both are process-wide
+background facts and both workers already depend on that module.
+`src/transmission/update.rs` re-exports it so its call sites and its tests are
+unchanged, `src/transmission/client.rs` calls it from the shared path, and
+`src/indexer/client.rs` imports it from `crate::runtime`.

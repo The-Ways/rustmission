@@ -129,7 +129,7 @@ This is the persisted contract owned by `src/persist/`. It is the shape on disk 
 | --- | --- | --- | --- |
 | `id` | string (UUID v4) | — | Keys the keychain account `indexer:<id>` |
 | `name` | string | `""` | Trimmed; empty falls back to the `base_url` host |
-| `base_url` | string | `""` | Trimmed; `https://` prefixed when the value has no scheme; trailing `/` removed; only http and https with a host survive — anything else drops the whole indexer |
+| `base_url` | string | `""` | Trimmed; `https://` prefixed when the value has no scheme; trailing `/` removed; only the origin survives, so any `?query` or `#fragment` is cleared; only http and https with a host survive, and a URL carrying a username or password drops the whole indexer (no plaintext credentials in the settings document) |
 | `api_path` | string | `/api` | Leading `/` added, trailing `/` removed; blank becomes `/api` |
 | `enabled` | bool | `true` | Only enabled indexers are searched |
 | `priority` | number | `25` | Clamped to 1–50; lower is asked first, and orders both the search fan-out and the dedupe winner |

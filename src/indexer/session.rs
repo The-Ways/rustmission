@@ -9,7 +9,7 @@
 //! cached, so a key changed outside the application (or a locked keychain that
 //! opened later) is picked up without a restart.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -19,12 +19,14 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Semaphore;
 
 use crate::indexer::client;
+use crate::indexer::error::IndexerError;
+use crate::indexer::map::effective_limit;
 use crate::indexer::types::{
     Command, Event, IndexerCaps, IndexerSearchState, IndexerState, Release, SearchOutcome,
-    SearchRequest,
+    SearchRequest, Secret, Truncation,
 };
 use crate::persist::secrets::{self, KeyringStore, SecretStore};
-use crate::persist::settings::{IndexerProfile, SettingsStore};
+use crate::persist::settings::{IndexerProfile, Settings, SettingsStore, TlsSecurity};
 use crate::runtime::runtime;
 
 /// How many trackers one search queries at the same time.
@@ -67,7 +69,9 @@ impl EventStream {
 pub fn start(store: SettingsStore) -> (CommandSender, EventStream) {
     let (command_tx, command_rx) = unbounded_channel();
     let (event_tx, event_rx) = unbounded_channel();
-    runtime().spawn(Worker::new(store, event_tx).run(command_rx));
+    let (notice_tx, notice_rx) = unbounded_channel();
+    let secrets = Box::new(KeyringStore::new());
+    runtime().spawn(Worker::new(store, secrets, event_tx, notice_tx).run(command_rx, notice_rx));
     (
         CommandSender { inner: command_tx },
         EventStream { inner: event_rx },
@@ -84,49 +88,155 @@ fn stored_key(secrets: &dyn SecretStore, indexer_id: &str) -> Option<String> {
         .filter(|key| !key.trim().is_empty())
 }
 
+/// What identifies the endpoint a background fetch tried.
+///
+/// An indexer whose address or TLS setting changed is a different tracker and
+/// deserves a fresh attempt; one that was tried at the same address and failed
+/// does not.
+fn address_key(indexer: &IndexerProfile) -> String {
+    format!(
+        "{}|{}|{}",
+        indexer.base_url,
+        indexer.api_path,
+        matches!(indexer.tls_security, TlsSecurity::Insecure)
+    )
+}
+
+/// Whether a background capabilities fetch is worth starting for this tracker.
+///
+/// Refresh is sent when the overlay opens and after every save or test, so a
+/// tracker that already answered, already failed, is being tested right now, or
+/// was already tried at this very address must be skipped: without the last
+/// rule an unreachable tracker would be dialled again every time the overlay
+/// opened. A changed address or TLS setting is a different tracker, so it earns
+/// a fresh attempt, and an explicit Test clears the mark whatever this says.
+fn wants_caps(
+    indexer: &IndexerProfile,
+    caps: &HashMap<String, IndexerCaps>,
+    errors: &HashMap<String, String>,
+    testing: &HashSet<String>,
+    attempted: &HashMap<String, String>,
+) -> bool {
+    indexer.enabled
+        && !caps.contains_key(&indexer.id)
+        && !errors.contains_key(&indexer.id)
+        && !testing.contains(&indexer.id)
+        && attempted.get(&indexer.id) != Some(&address_key(indexer))
+}
+
+/// A message from a background request back into the worker's own loop.
+///
+/// A spawned fetch cannot touch the worker's maps, so it posts the id and the
+/// answer back and the loop records it. Every write to `caps`, `errors`, and
+/// `testing` therefore happens on the one task that owns them.
+enum Notice {
+    /// A capabilities fetch finished, whether a test or a background refresh.
+    Caps {
+        /// The settings profile id.
+        indexer_id: String,
+        /// What the tracker answered.
+        result: Result<IndexerCaps, IndexerError>,
+    },
+}
+
 /// The worker itself.
 struct Worker {
     store: SettingsStore,
     secrets: Box<dyn SecretStore>,
     events: UnboundedSender<Event>,
-    /// Capabilities learned by a successful test, keyed by indexer id.
+    /// Capabilities learned from a tracker, keyed by indexer id.
     caps: HashMap<String, IndexerCaps>,
-    /// The last test failure per indexer, keyed by indexer id.
+    /// The last failure per indexer, keyed by indexer id.
     errors: HashMap<String, String>,
+    /// Ids whose capabilities fetch is in flight.
+    ///
+    /// A tracker may take half a minute to answer; without this a second Test
+    /// for the same indexer would queue another request behind the first, and
+    /// the capabilities fetch on refresh would repeat work already under way.
+    testing: HashSet<String>,
+    /// The address a background capabilities fetch was last tried at, by id.
+    ///
+    /// Refresh is sent on every overlay open, so an unreachable tracker would
+    /// otherwise be contacted again each time; an explicit Test clears the mark
+    /// so it always retries.
+    attempted: HashMap<String, String>,
+    /// Tells the loop when a background request finished.
+    notices: UnboundedSender<Notice>,
     /// Discards the answer of a search that a newer search replaced.
     generation: Arc<AtomicU64>,
 }
 
 impl Worker {
-    fn new(store: SettingsStore, events: UnboundedSender<Event>) -> Self {
+    fn new(
+        store: SettingsStore,
+        secrets: Box<dyn SecretStore>,
+        events: UnboundedSender<Event>,
+        notices: UnboundedSender<Notice>,
+    ) -> Self {
         Self {
             store,
-            secrets: Box::new(KeyringStore::new()),
+            secrets,
             events,
             caps: HashMap::new(),
             errors: HashMap::new(),
+            testing: HashSet::new(),
+            attempted: HashMap::new(),
+            notices,
             generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    async fn run(mut self, mut commands: UnboundedReceiver<Command>) {
-        while let Some(command) = commands.recv().await {
-            self.handle(command).await;
+    async fn run(
+        mut self,
+        mut commands: UnboundedReceiver<Command>,
+        mut notices: UnboundedReceiver<Notice>,
+    ) {
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => self.handle(command),
+                    None => break,
+                },
+                notice = notices.recv() => match notice {
+                    Some(notice) => self.apply(notice),
+                    None => break,
+                },
+            }
         }
     }
 
-    async fn handle(&mut self, command: Command) {
+    fn handle(&mut self, command: Command) {
         match command {
             Command::Refresh => self.refresh(),
             Command::SetApiKey {
                 indexer_id,
                 api_key,
             } => self.set_api_key(indexer_id, api_key),
-            Command::Test { profile, api_key } => self.test(profile, api_key).await,
+            Command::Test { profile, api_key } => self.test(profile, api_key),
             Command::Search {
                 request,
                 indexer_ids,
             } => self.search(request, indexer_ids),
+        }
+    }
+
+    /// Record the answer of a background request and republish.
+    fn apply(&mut self, notice: Notice) {
+        match notice {
+            Notice::Caps { indexer_id, result } => {
+                self.testing.remove(&indexer_id);
+                match result {
+                    Ok(caps) => {
+                        self.caps.insert(indexer_id.clone(), caps);
+                        self.errors.remove(&indexer_id);
+                    }
+                    Err(error) => {
+                        self.caps.remove(&indexer_id);
+                        self.errors.insert(indexer_id.clone(), error.to_string());
+                    }
+                }
+                self.refresh();
+            }
         }
     }
 
@@ -138,10 +248,78 @@ impl Worker {
             .iter()
             .map(|indexer| indexer.id.as_str())
             .collect();
-        self.caps.retain(|id, _| known.contains(&id.as_str()));
-        self.errors.retain(|id, _| known.contains(&id.as_str()));
+        // A draft being tested has no saved profile yet, so its id is kept for
+        // as long as the fetch runs; everything else goes when its indexer does.
+        self.caps
+            .retain(|id, _| known.contains(&id.as_str()) || self.testing.contains(id));
+        self.errors
+            .retain(|id, _| known.contains(&id.as_str()) || self.testing.contains(id));
+        // Keep the marks for indexers that still exist, and for a draft being
+        // tested, so that deleting a tracker and adding it again asks for its
+        // capabilities afresh instead of remembering a dead address forever.
+        self.attempted
+            .retain(|id, _| known.contains(&id.as_str()) || self.testing.contains(id));
 
-        let states = settings
+        self.start_caps_fetches(&settings);
+        self.publish(&settings);
+    }
+
+    /// Ask every enabled tracker whose capabilities are unknown what it can do.
+    ///
+    /// Refresh is sent when the overlay opens and after every save, so without
+    /// this an indexer would stay untested for the life of the process: the
+    /// overlay's category select reads the caps, and would stay empty until the
+    /// user pressed Test in the manager (docs/DECISIONS.md, 2026-10-20). The
+    /// fetches run on the runtime, four at a time, never inline.
+    fn start_caps_fetches(&mut self, settings: &Settings) {
+        let mut pending: Vec<(IndexerProfile, Option<String>)> = Vec::new();
+        for indexer in &settings.indexers {
+            if !wants_caps(
+                indexer,
+                &self.caps,
+                &self.errors,
+                &self.testing,
+                &self.attempted,
+            ) {
+                continue;
+            }
+            self.attempted
+                .insert(indexer.id.clone(), address_key(indexer));
+            pending.push((
+                indexer.clone(),
+                stored_key(self.secrets.as_ref(), &indexer.id),
+            ));
+        }
+        if pending.is_empty() {
+            return;
+        }
+
+        let notices = self.notices.clone();
+        runtime().spawn(async move {
+            let permits = Arc::new(Semaphore::new(SEARCH_CONCURRENCY));
+            let mut handles = Vec::with_capacity(pending.len());
+            for (profile, key) in pending {
+                let Ok(permit) = permits.clone().acquire_owned().await else {
+                    break;
+                };
+                handles.push(tokio::spawn(async move {
+                    let _permit = permit;
+                    let result = client::fetch_caps(&profile, key.as_deref()).await;
+                    (profile.id, result)
+                }));
+            }
+            for handle in handles {
+                if let Ok((indexer_id, result)) = handle.await {
+                    let _ = notices.send(Notice::Caps { indexer_id, result });
+                }
+            }
+        });
+    }
+
+    /// The states the interface reads: one per configured indexer, plus any
+    /// unsaved draft whose test is still running.
+    fn publish(&self, settings: &Settings) {
+        let mut states: Vec<IndexerState> = settings
             .indexers
             .iter()
             .map(|indexer| IndexerState {
@@ -149,17 +327,30 @@ impl Worker {
                 has_api_key: stored_key(self.secrets.as_ref(), &indexer.id).is_some(),
                 caps: self.caps.get(&indexer.id).cloned(),
                 error: self.errors.get(&indexer.id).cloned(),
+                testing: self.testing.contains(&indexer.id),
             })
             .collect();
+        for id in &self.testing {
+            if states.iter().any(|state| &state.id == id) {
+                continue;
+            }
+            states.push(IndexerState {
+                id: id.clone(),
+                has_api_key: stored_key(self.secrets.as_ref(), id).is_some(),
+                caps: self.caps.get(id).cloned(),
+                error: self.errors.get(id).cloned(),
+                testing: true,
+            });
+        }
         self.emit(Event::Indexers(states));
     }
 
     /// Store or forget an indexer's key, then republish.
-    fn set_api_key(&mut self, indexer_id: String, api_key: Option<String>) {
+    fn set_api_key(&mut self, indexer_id: String, api_key: Secret) {
         let account = secrets::indexer_account(&indexer_id);
-        let result = match api_key.map(|key| key.trim().to_string()) {
-            Some(key) if !key.is_empty() => self.secrets.set(&account, &key),
-            _ => self.secrets.delete(&account),
+        let result = match api_key.into_inner() {
+            Some(key) => self.secrets.set(&account, &key),
+            None => self.secrets.delete(&account),
         };
         if let Err(message) = result {
             self.emit(Event::KeyFailed {
@@ -168,33 +359,56 @@ impl Worker {
             });
             return;
         }
+        // The failure, and the decision not to retry, belonged to the key that
+        // was just replaced; both start again from nothing.
+        self.errors.remove(&indexer_id);
+        self.attempted.remove(&indexer_id);
         self.refresh();
     }
 
-    /// Test a tracker's endpoint and remember what it answered.
-    async fn test(&mut self, profile: IndexerProfile, api_key: Option<String>) {
-        let key = api_key
-            .map(|key| key.trim().to_string())
-            .filter(|key| !key.is_empty())
-            .or_else(|| stored_key(self.secrets.as_ref(), &profile.id));
-        match client::fetch_caps(&profile, key.as_deref()).await {
-            Ok(caps) => {
-                self.caps.insert(profile.id.clone(), caps);
-                self.errors.remove(&profile.id);
-            }
-            Err(error) => {
-                self.caps.remove(&profile.id);
-                self.errors.insert(profile.id.clone(), error.to_string());
-            }
+    /// Record that a Test for this id started, or report that one is running.
+    ///
+    /// The form disables its button off the published state, but the command
+    /// can still arrive twice - a double press, or a click and a key press - and
+    /// a second request would only be a second wait for the same answer.
+    fn begin_test(&mut self, indexer_id: &str) -> bool {
+        self.testing.insert(indexer_id.to_string())
+    }
+
+    /// Ask a tracker for its capabilities without blocking the loop.
+    ///
+    /// A dead tracker answers nothing for up to `REQUEST_TIMEOUT`, so awaiting
+    /// the fetch here would hold up every Search and SetApiKey queued behind
+    /// it. The answer arrives as a [`Notice`] instead, exactly like a search
+    /// answer arrives as an [`Event`].
+    fn test(&mut self, profile: IndexerProfile, api_key: Secret) {
+        if !self.begin_test(&profile.id) {
+            return;
         }
+        let key = api_key
+            .as_deref()
+            .map(str::to_string)
+            .or_else(|| stored_key(self.secrets.as_ref(), &profile.id));
+        // An explicit Test always retries, whatever the refresh path decided.
+        self.attempted.remove(&profile.id);
+        // Publish `testing` straight away so the form can disable its button.
         self.refresh();
+
+        let notices = self.notices.clone();
+        runtime().spawn(async move {
+            let result = client::fetch_caps(&profile, key.as_deref()).await;
+            let _ = notices.send(Notice::Caps {
+                indexer_id: profile.id,
+                result,
+            });
+        });
     }
 
     /// Query every requested tracker and publish the merged answer.
     fn search(&mut self, request: SearchRequest, indexer_ids: Vec<String>) {
         let settings = self.store.latest();
         let wanted = |id: &str| indexer_ids.is_empty() || indexer_ids.iter().any(|w| w == id);
-        let mut work: Vec<(IndexerProfile, Option<String>)> = settings
+        let mut work: Vec<(IndexerProfile, Option<String>, Option<IndexerCaps>)> = settings
             .indexers
             .iter()
             .filter(|indexer| indexer.enabled && wanted(&indexer.id))
@@ -202,14 +416,16 @@ impl Worker {
                 (
                     indexer.clone(),
                     stored_key(self.secrets.as_ref(), &indexer.id),
+                    self.caps.get(&indexer.id).cloned(),
                 )
             })
             .collect();
-        work.sort_by_key(|(indexer, _)| (indexer.priority, indexer.display_name()));
+        work.sort_by_key(|(indexer, _, _)| (indexer.priority, indexer.display_name()));
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let counter = self.generation.clone();
         let events = self.events.clone();
+        let store = self.store.clone();
 
         let request = Arc::new(request);
         runtime().spawn(async move {
@@ -217,11 +433,15 @@ impl Worker {
             if !work.is_empty() {
                 let permits = Arc::new(Semaphore::new(SEARCH_CONCURRENCY));
                 let mut handles = Vec::with_capacity(work.len());
-                for (profile, key) in work {
+                for (profile, key, caps) in work {
                     let Ok(permit) = permits.clone().acquire_owned().await else {
                         break;
                     };
-                    let request = request.clone();
+                    let mut request = (*request).clone();
+                    // A tracker that advertises a smaller page than the overlay
+                    // asks for answers an over-large `limit` with an error or a
+                    // silently short list, so the caps win.
+                    request.limit = effective_limit(request.limit, caps.as_ref());
                     handles.push(tokio::spawn(async move {
                         let _permit = permit;
                         let answer = client::search(&profile, &request, key.as_deref()).await;
@@ -267,7 +487,19 @@ impl Worker {
                 }
             }
 
-            let mut results: Vec<Release> = merged.into_values().collect();
+            // An indexer deleted while the search ran must not deliver rows:
+            // the user removed it, and the manager no longer lists it.
+            let live: HashSet<String> = store
+                .latest()
+                .indexers
+                .into_iter()
+                .map(|indexer| indexer.id)
+                .collect();
+            states.retain(|state| live.contains(&state.indexer_id));
+            let mut results: Vec<Release> = merged
+                .into_values()
+                .filter(|release| live.contains(&release.indexer_id))
+                .collect();
             results.sort_by(|left, right| {
                 right
                     .seeders
@@ -281,11 +513,18 @@ impl Worker {
                     })
                     .then_with(|| left.title.cmp(&right.title))
             });
+
+            let total = results.len();
+            let truncated = (total > MAX_RESULTS).then_some(Truncation {
+                kept: MAX_RESULTS,
+                total,
+            });
             results.truncate(MAX_RESULTS);
 
             let _ = events.send(Event::SearchDone(SearchOutcome {
                 results,
                 indexers: states,
+                truncated,
             }));
         });
     }
@@ -298,6 +537,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indexer::error::IndexerErrorKind;
     use crate::persist::secrets::MemorySecretStore;
     use crate::persist::settings::Settings;
 
@@ -379,5 +619,150 @@ mod tests {
         assert_eq!(indexer.base_url, "https://tracker.example.org");
         assert_eq!(indexer.api_path, "/api");
         assert_eq!(indexer.name, "tracker.example.org");
+    }
+
+    /// A worker with no keychain and a settings file of its own.
+    fn worker(indexers: Vec<IndexerProfile>) -> (Worker, UnboundedReceiver<Event>) {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rustmission-indexer-session-{}-{serial}.json",
+            std::process::id()
+        ));
+        let settings = Settings {
+            indexers,
+            ..Settings::default()
+        };
+        let store = SettingsStore::new(path, settings);
+        let (events, event_rx) = unbounded_channel();
+        let (notices, _notice_rx) = unbounded_channel();
+        let secrets = Box::new(MemorySecretStore::default());
+        (Worker::new(store, secrets, events, notices), event_rx)
+    }
+
+    fn last_states(events: &mut UnboundedReceiver<Event>) -> Vec<IndexerState> {
+        let mut states = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let Event::Indexers(reported) = event {
+                states = reported;
+            }
+        }
+        states
+    }
+
+    #[test]
+    fn a_test_in_flight_is_reported_so_the_form_can_disable_its_button() {
+        let (mut worker, mut events) = worker(vec![profile("one")]);
+        assert!(worker.begin_test("one"));
+        assert!(
+            !worker.begin_test("one"),
+            "a second press while one runs is ignored"
+        );
+        worker.publish(&worker.store.latest());
+        let states = last_states(&mut events);
+        assert_eq!(states.len(), 1);
+        assert!(states[0].testing);
+    }
+
+    #[test]
+    fn an_unsaved_draft_is_reported_while_its_test_runs() {
+        let (mut worker, mut events) = worker(Vec::new());
+        assert!(worker.begin_test("draft"));
+        worker.publish(&worker.store.latest());
+        let states = last_states(&mut events);
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].id, "draft");
+        assert!(states[0].testing);
+    }
+
+    #[test]
+    fn a_finished_test_stops_saying_it_is_running() {
+        let (mut worker, mut events) = worker(vec![profile("one")]);
+        assert!(worker.begin_test("one"));
+        worker.apply(Notice::Caps {
+            indexer_id: "one".to_string(),
+            result: Ok(IndexerCaps::default()),
+        });
+        let states = last_states(&mut events);
+        assert_eq!(states.len(), 1);
+        assert!(!states[0].testing);
+        assert!(states[0].caps.is_some());
+        assert_eq!(states[0].error, None);
+    }
+
+    #[test]
+    fn a_failed_fetch_is_remembered_rather_than_retried() {
+        let (mut worker, mut events) = worker(vec![profile("one")]);
+        worker.apply(Notice::Caps {
+            indexer_id: "one".to_string(),
+            result: Err(IndexerError::new(IndexerErrorKind::Timeout)),
+        });
+        let states = last_states(&mut events);
+        assert_eq!(states.len(), 1);
+        assert!(states[0].error.is_some());
+        assert!(states[0].caps.is_none());
+        // A second refresh must not start another fetch: the failure stands
+        // until the indexer is saved or tested again.
+        worker.refresh();
+        assert!(worker.errors.contains_key("one"));
+    }
+
+    #[test]
+    fn a_tracker_is_asked_for_caps_only_once_per_address() {
+        let indexer = profile("one");
+        let mut caps = HashMap::new();
+        let mut errors = HashMap::new();
+        let mut testing = HashSet::new();
+        let mut attempted = HashMap::new();
+        let asks = |caps: &HashMap<String, IndexerCaps>,
+                    errors: &HashMap<String, String>,
+                    testing: &HashSet<String>,
+                    attempted: &HashMap<String, String>| {
+            wants_caps(&indexer, caps, errors, testing, attempted)
+        };
+        assert!(asks(&caps, &errors, &testing, &attempted));
+
+        attempted.insert("one".to_string(), address_key(&indexer));
+        assert!(!asks(&caps, &errors, &testing, &attempted), "already tried");
+
+        // The same indexer at a new address is a different tracker.
+        let moved = IndexerProfile {
+            base_url: "https://other.example.org".to_string(),
+            ..profile("one")
+        };
+        attempted.insert("one".to_string(), address_key(&moved));
+        assert!(asks(&caps, &errors, &testing, &attempted));
+
+        caps.insert("one".to_string(), IndexerCaps::default());
+        assert!(!asks(&caps, &errors, &testing, &attempted), "already known");
+        caps.clear();
+
+        testing.insert("one".to_string());
+        assert!(
+            !asks(&caps, &errors, &testing, &attempted),
+            "already testing"
+        );
+        testing.clear();
+
+        errors.insert("one".to_string(), "unreachable".to_string());
+        assert!(
+            !asks(&caps, &errors, &testing, &attempted),
+            "already failed"
+        );
+        errors.clear();
+
+        assert!(
+            !wants_caps(
+                &IndexerProfile {
+                    enabled: false,
+                    ..profile("one")
+                },
+                &caps,
+                &errors,
+                &testing,
+                &attempted
+            ),
+            "a disabled indexer is not dialled"
+        );
     }
 }
