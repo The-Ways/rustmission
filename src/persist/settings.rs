@@ -813,8 +813,10 @@ pub fn normalize_base_url(raw: &str) -> Option<String> {
     if url.host_str().unwrap_or_default().is_empty() {
         return None;
     }
-    // `username()` is Some("") for `https://@host`, which still says the person
-    // meant to send a credential; either half being present is a refusal.
+    // A non-empty username, or a password of any length, means someone meant to
+    // send a credential, and settings.json must never hold one. A bare
+    // `https://@host` is not refused: the parser drops empty userinfo, so
+    // nothing would be stored and the endpoint still builds.
     if !url.username().is_empty() || url.password().is_some() {
         return None;
     }

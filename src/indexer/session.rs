@@ -35,6 +35,12 @@ const SEARCH_CONCURRENCY: usize = 4;
 /// The most rows one search keeps.
 const MAX_RESULTS: usize = 500;
 
+/// How many finished drafts are remembered at once.
+///
+/// One form is open at a time, so this only has to cover a person who tests a
+/// tracker, cancels, and tries another; it exists so the set cannot grow.
+const MAX_DRAFT_STATES: usize = 8;
+
 /// The handle the user interface uses to send commands.
 #[derive(Clone)]
 pub struct CommandSender {
@@ -160,6 +166,13 @@ struct Worker {
     /// otherwise be contacted again each time; an explicit Test clears the mark
     /// so it always retries.
     attempted: HashMap<String, String>,
+    /// Ids of unsaved drafts whose Test already came back.
+    ///
+    /// A Test can only tell its form what it found by publishing the answer, and
+    /// a draft has no saved profile for `refresh` to keep it against. Without
+    /// this set the answer would be pruned in the same breath it arrived, and
+    /// "Test connection" would print nothing for a tracker being added.
+    drafts: HashSet<String>,
     /// Tells the loop when a background request finished.
     notices: UnboundedSender<Notice>,
     /// Discards the answer of a search that a newer search replaced.
@@ -181,6 +194,7 @@ impl Worker {
             errors: HashMap::new(),
             testing: HashSet::new(),
             attempted: HashMap::new(),
+            drafts: HashSet::new(),
             notices,
             generation: Arc::new(AtomicU64::new(0)),
         }
@@ -220,6 +234,19 @@ impl Worker {
         }
     }
 
+    /// Keep a finished draft's answer long enough for its form to read it.
+    fn remember_draft(&mut self, indexer_id: String) {
+        while self.drafts.len() >= MAX_DRAFT_STATES {
+            let Some(oldest) = self.drafts.iter().next().cloned() else {
+                break;
+            };
+            self.drafts.remove(&oldest);
+            self.caps.remove(&oldest);
+            self.errors.remove(&oldest);
+        }
+        self.drafts.insert(indexer_id);
+    }
+
     /// Record the answer of a background request and republish.
     fn apply(&mut self, notice: Notice) {
         match notice {
@@ -235,6 +262,17 @@ impl Worker {
                         self.errors.insert(indexer_id.clone(), error.to_string());
                     }
                 }
+                // A draft has no saved profile, so its answer is only kept if
+                // its id is remembered here, before refresh prunes the maps.
+                let saved = self
+                    .store
+                    .latest()
+                    .indexers
+                    .iter()
+                    .any(|indexer| indexer.id == indexer_id);
+                if !saved {
+                    self.remember_draft(indexer_id);
+                }
                 self.refresh();
             }
         }
@@ -248,12 +286,18 @@ impl Worker {
             .iter()
             .map(|indexer| indexer.id.as_str())
             .collect();
+        // A draft that has since been saved is an ordinary row now, so it does
+        // not need the extra mark any more.
+        self.drafts.retain(|id| !known.contains(&id.as_str()));
         // A draft being tested has no saved profile yet, so its id is kept for
-        // as long as the fetch runs; everything else goes when its indexer does.
-        self.caps
-            .retain(|id, _| known.contains(&id.as_str()) || self.testing.contains(id));
-        self.errors
-            .retain(|id, _| known.contains(&id.as_str()) || self.testing.contains(id));
+        // as long as the fetch runs and while its form is still open; everything
+        // else goes when its indexer does.
+        self.caps.retain(|id, _| {
+            known.contains(&id.as_str()) || self.testing.contains(id) || self.drafts.contains(id)
+        });
+        self.errors.retain(|id, _| {
+            known.contains(&id.as_str()) || self.testing.contains(id) || self.drafts.contains(id)
+        });
         // Keep the marks for indexers that still exist, and for a draft being
         // tested, so that deleting a tracker and adding it again asks for its
         // capabilities afresh instead of remembering a dead address forever.
@@ -340,6 +384,20 @@ impl Worker {
                 caps: self.caps.get(id).cloned(),
                 error: self.errors.get(id).cloned(),
                 testing: true,
+            });
+        }
+        // A draft whose test already finished is not in settings either, and its
+        // form is still waiting to print what the tracker said.
+        for id in &self.drafts {
+            if states.iter().any(|state| &state.id == id) {
+                continue;
+            }
+            states.push(IndexerState {
+                id: id.clone(),
+                has_api_key: stored_key(self.secrets.as_ref(), id).is_some(),
+                caps: self.caps.get(id).cloned(),
+                error: self.errors.get(id).cloned(),
+                testing: false,
             });
         }
         self.emit(Event::Indexers(states));
@@ -673,6 +731,58 @@ mod tests {
         assert_eq!(states.len(), 1);
         assert_eq!(states[0].id, "draft");
         assert!(states[0].testing);
+    }
+
+    #[test]
+    fn a_drafts_caps_reach_the_form_after_its_test_finishes() {
+        let (mut worker, mut events) = worker(Vec::new());
+        assert!(worker.begin_test("draft"));
+        worker.apply(Notice::Caps {
+            indexer_id: "draft".to_string(),
+            result: Ok(IndexerCaps::default()),
+        });
+        let states = last_states(&mut events);
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].id, "draft");
+        assert!(!states[0].testing);
+        assert!(
+            states[0].caps.is_some(),
+            "the form can print what the tracker said"
+        );
+    }
+
+    #[test]
+    fn a_draft_that_is_saved_becomes_an_ordinary_row() {
+        let (mut worker, mut events) = worker(Vec::new());
+        assert!(worker.begin_test("draft"));
+        worker.apply(Notice::Caps {
+            indexer_id: "draft".to_string(),
+            result: Ok(IndexerCaps::default()),
+        });
+        let mut settings = worker.store.latest();
+        settings.indexers.push(profile("draft"));
+        let _ = worker.store.save_now(&settings);
+        worker.refresh();
+        let states = last_states(&mut events);
+        assert_eq!(states.len(), 1, "the draft is not reported twice");
+        assert!(states[0].caps.is_some(), "the caps follow it into the row");
+        worker.refresh();
+        assert_eq!(last_states(&mut events).len(), 1);
+    }
+
+    #[test]
+    fn only_a_few_finished_drafts_are_remembered_at_once() {
+        let (mut worker, mut events) = worker(Vec::new());
+        for number in 0..(MAX_DRAFT_STATES + 4) {
+            let id = format!("draft-{number}");
+            assert!(worker.begin_test(&id));
+            worker.apply(Notice::Caps {
+                indexer_id: id,
+                result: Ok(IndexerCaps::default()),
+            });
+        }
+        let states = last_states(&mut events);
+        assert_eq!(states.len(), MAX_DRAFT_STATES, "the set cannot grow");
     }
 
     #[test]
