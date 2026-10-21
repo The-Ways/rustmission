@@ -45,6 +45,18 @@ capability is identical on all three targets unless a divergence is named.
 | Certificate trust | trust modal on TLS failure; trusting writes `certs/<sha256>.pem`, keeps verification on, and retries once; insecure TLS is a separate choice | same | same |
 | Watched folder | one thread polls the folder every 100 ms; a `.torrent` uploads once its size holds still for 400 ms; subfolders are not followed | same | same |
 
+## Trackers
+
+| Capability | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Indexer manager and tracker search | `/indexers`, its add/edit form, the tracker search overlay, the Trackers menu and the two action-header buttons; no platform gate anywhere | same | same |
+| Tracker keys | keychain account `indexer:<id>` through the same `keyring` build the server passwords use | same | same |
+| Tracker HTTP | the shared reqwest/rustls client on the worker runtime; a per-indexer “Allow insecure TLS” choice, and no certificate-trust modal (a tracker's certificate is either accepted by the roots or refused) | same | same |
+
+No row here diverges: the tracker feature is protocol work above the platform layer, and the one
+capability it does not have — a pinned certificate for a tracker — is a deliberate limit recorded in
+`docs/DECISIONS.md` (2026-10-20) rather than a platform gate.
+
 ## Updates
 
 Notify-only on every platform (FR-130): a check runs at most once a day while

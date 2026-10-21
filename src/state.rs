@@ -11,6 +11,7 @@ use dioxus::prelude::*;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 
+use crate::indexer::types::{IndexerSearchState, IndexerState, Release, SearchKind, Truncation};
 use crate::persist::settings::{
     ColumnKey, DisplaySize, ServerProfile, Settings, SettingsStore, SortKind, StartupMode, Theme,
     UploadDefaults,
@@ -349,6 +350,37 @@ impl DetailsState {
     }
 }
 
+/// The tracker search overlay's state.
+///
+/// The query field is a plain string: the overlay is closed between searches,
+/// so there is nothing to debounce and nothing to persist.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchUi {
+    /// What the user typed.
+    pub query: String,
+    /// Which content type to ask for.
+    pub kind: SearchKind,
+    /// One Torznab category id, or every category when None.
+    pub category: Option<u32>,
+    /// True between sending a search and receiving its answer.
+    pub running: bool,
+    /// The merged rows, newest search wins.
+    pub results: Vec<Release>,
+    /// One line per tracker that was asked.
+    pub indexers: Vec<IndexerSearchState>,
+    /// The one sentence shown when every tracker failed.
+    pub error: Option<String>,
+    /// How many rows the answer held beyond the cap the overlay shows, if any.
+    pub truncated: Option<Truncation>,
+}
+
+impl SearchUi {
+    /// True before the first answer arrives, so the empty state can say so.
+    pub fn is_empty(&self) -> bool {
+        self.results.is_empty() && !self.running && self.error.is_none()
+    }
+}
+
 /// The whole UI state, provided as a context by the root component.
 #[derive(Clone, Copy)]
 pub struct AppState {
@@ -387,6 +419,12 @@ pub struct AppState {
     pub syncing: Signal<bool>,
     /// The modal dialog currently on screen, if any (FR-070 - FR-078).
     pub modal: Signal<Option<Modal>>,
+    /// The indexers as the worker last reported them.
+    pub indexers: Signal<Vec<IndexerState>>,
+    /// True while the tracker search overlay is drawn over the current route.
+    pub search_open: Signal<bool>,
+    /// The tracker search overlay's state.
+    pub search: Signal<SearchUi>,
 }
 
 impl AppState {
@@ -410,6 +448,9 @@ impl AppState {
             settings_tab: Signal::new("general".to_string()),
             syncing: Signal::new(false),
             modal: Signal::new(None),
+            indexers: Signal::new(Vec::new()),
+            search_open: Signal::new(false),
+            search: Signal::new(SearchUi::default()),
         }
     }
 

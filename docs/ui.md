@@ -1,11 +1,12 @@
 # Screens and interactions
 
-Two routes.
+Three routes.
 
 - `/` welcome, when there is no connected server
 - `/torrents` the main window
+- `/indexers` the indexer manager
 
-Settings is a layer on top of either route, not a third route. Closing settings returns to the screen underneath.
+Settings is a layer on top of any route, not a route of its own. Closing settings returns to the screen underneath. The tracker search overlay is a layer too: it opens over whichever route is underneath and closes back onto it (`docs/DECISIONS.md`, 2026-10-20).
 
 Startup connection (`docs/settings.md`) decides whether launch opens welcome, connects to the default server, or connects to the most recently used server.
 
@@ -17,6 +18,7 @@ title row. It is a full-width strip one header row tall (`--header-height`, 32 p
 one child:
 
 - `/torrents`: the action header.
+- `/indexers`: the indexer manager header.
 - `/`: the application name - the string the window title holds while nothing is connected (FR-114).
 - the settings layer: the settings header, drawn over whichever route is underneath.
 
@@ -86,7 +88,9 @@ Left side:
 Right side:
 
 - Settings button
-- Search field, placeholder “Search torrents…”. Keyboard focus via the Find command.
+- Indexers button. Opens the indexer manager (`/indexers`).
+- Search trackers button. Opens the tracker search overlay. It is a different search from the one below: this one asks the configured trackers, that one filters the torrents already in the list.
+- Search field, placeholder “Search torrents…”. Keyboard focus via the Find command. This field never reaches the network.
 
 Search is fuzzy over the display name, plus a case-insensitive substring match on the info hash. Union the two result sets. Electorrent uses Fuse.js on the torrent objects and then unions hash substring hits. Implement a small fuzzy match (subsequence, case-insensitive) over the display name. Do not import a JavaScript fuzzy library. Debounce 150 ms. Filtering does not change selection except to drop rows that are no longer visible from the anchor used by shift-click; keep selected ids even if the filter hides them, and operate actions on the selection, not on the visible page.
 
@@ -217,6 +221,84 @@ Files and peers and trackers show a spinner on first load and an inline error wi
 - Connection lost: banner “Connection lost!” over the page. Keep the last rows.
 - Synchronizing: a subtle status-bar note shown while a snapshot is pending, not a modal.
 
+## Indexer manager
+
+A page, not a settings tab (`docs/DECISIONS.md`, 2026-10-20). `/indexers` fills the window: a title
+row carrying “Add indexer” and “Back”, then the list.
+
+Rows are listed in the order they are asked — ascending priority, then display name — and each names
+one configured indexer: its display name, its address (`base_url` + `api_path` in monospace), its
+priority and category scope (“Priority 3 · 2 categories”, or “Every category”), whether a key is stored
+(“API key stored” / “No API key”), and what the worker last heard from it — the caps summary followed by
+the first few advertised category names (“Example Tracker - up to 100 results, 2 search modes, 5
+categories · Movies, TV/HD, +3 more”), or the failure sentence, and “Not tested yet” before the first
+answer. While a test is running the cell reads “Testing…” and the row's Test button is disabled, so a
+second press cannot queue a second wait for the same tracker.
+
+The row's actions are ↑ and ↓, Enabled (a checkbox that saves at once), Edit, Test, and Delete. A move
+swaps the two rows' priorities and saves at once; the first row's ↑ and the last row's ↓ are disabled,
+so nothing can be moved out of the list.
+
+Delete asks first, naming the indexer, and says the key goes with it: the profile leaves the settings
+document, the keychain account `indexer:<id>` is deleted, and the page refreshes.
+
+Empty state: “No indexers are configured yet. Add one to search trackers.” with an Add button. Above a
+non-empty list, one hint: “A Torznab tracker is a search source. Every torrent is downloaded by
+Transmission.”
+
+Back returns to the page you came from when there is one, and to `/torrents` otherwise.
+
+### Indexer form
+
+The add and edit dialog is wide, not the small confirm box. Fields, top to bottom:
+
+- Preset: “Custom Torznab”, Anime Tosho, Torrent Network. Choosing one fills the URL and the API path
+  and leaves the name blank, so the name falls back to the host. Editing a saved indexer shows its
+  preset when the URL matches one, and “Custom Torznab” otherwise.
+- Name. Optional; the host is used when it is blank.
+- Tracker URL. Required. A bare host is accepted and becomes `https://`. Anything that is not an http
+  or https URL is refused with “Enter the tracker URL, for example https://tracker.example.org.”
+- API path. Defaults to `/api`; always stored with a leading slash.
+- API key. A password field. The placeholder reads “Stored in the keychain” when a key is stored and
+  “The stored key will be deleted” while “Remove the stored key” is ticked; the hint explains that
+  leaving it blank keeps the stored key. The key is never read back into the field.
+- Remove the stored key, Enabled, Allow insecure TLS.
+- Priority: 1 to 50, 1 asked first. A value that is not a whole number in that range is refused with
+  “Enter a priority from 1 to 50.” Categories: comma-separated Torznab ids, blank for every category.
+
+The footer has Test connection, Cancel and Save. Test connection sends the draft as typed — including
+an unsaved key — and prints the returned caps summary or the failure sentence under the fields; Save
+writes the profile and the key, then closes. While that test is in flight the button is disabled and
+reads “Testing…”, so a draft cannot be asked for its caps twice at once.
+
+## Tracker search overlay
+
+Opened by the Search trackers button or `Cmd/Ctrl+K`, over any route. A wide box: a title row “Search
+trackers”, then a bar with the query field (autofocused, “Search trackers…”), a type select, a category
+select filled from every indexer's caps (“Every category” plus `id — name`, disabled with “Test an
+indexer to load its categories.” when nothing is known), and a Search button. Enter searches; Escape
+closes.
+
+The type select offers the kinds the configured indexers advertise — All when any of them supports a
+plain search, Movies for `movie-search`, and so on — and all five (All, Movies, TV, Music, Books)
+before any caps are known, since there is nothing to narrow by yet. The Search button is disabled
+while a search runs, while no indexer is enabled, and while the query is blank: a Torznab search with
+no `q` answers “Missing parameter: q”, which is not a search result.
+
+Each result row shows the title (a button that opens the release's page in the browser), then
+“indexer · size · seeds/leechers · date”, and two actions: Add and Copy. Add hands the release to the
+same add path a magnet or a `.torrent` URL uses — the tracker's own download link first, then the
+release's magnet — and is disabled, with “This tracker returned nothing to add”, when the release
+carries neither. Copy puts the magnet on the clipboard.
+
+Below the results, one line per indexer that answered: “Example Tracker: 12 results”, or its failure
+sentence in the danger colour. The count is what that tracker returned. Above those lines, when the
+merged answer held more rows than the overlay shows, one note says so: “Showing the first 500 of 1300
+releases.” A search where every indexer failed shows the first sentence in place of
+the list. With no indexers configured the overlay says so and offers “Open indexer manager”; with all
+of them disabled it says every indexer is disabled. Before the first search it explains what the box
+does instead of showing an empty table.
+
 ## Menus
 
 Build the menu in Rust and attach it as the native menu bar with the Dioxus 0.7 desktop menu API, keeping the shortcuts global.
@@ -230,6 +312,8 @@ Menu contents follow Electorrent’s `deriveTitleMenu`, minus client switching s
 **Edit:** Undo, Redo, Find (`Cmd/Ctrl+F`), Cut, Copy, Paste, Select All (`Cmd/Ctrl+A`). Undo/redo/cut/copy/paste are the native text commands when a field is focused; Select All selects torrents when the table is focused and text when a field is focused.
 
 **Actions:** the context-menu items. Disabled with the label “No actions available” when disconnected.
+
+**Trackers:** “Search Trackers…” (`Cmd/Ctrl+K`) opens the tracker search overlay. “Indexer Manager…” (`Cmd/Ctrl+Shift+K`) opens `/indexers`.
 
 **View:** Toggle Full Screen (`Ctrl+Cmd+F` on macOS, `F11` elsewhere). Reload and devtools only when `debug_mode` is on (`Cmd/Ctrl+R`, and `Alt+Cmd+I` or `Ctrl+Shift+I`).
 

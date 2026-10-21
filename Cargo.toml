@@ -45,7 +45,8 @@ sha2 = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pemfile = "2.2.0"
 rustls-pki-types = "1"
-time = { version = "0.3", default-features = false, features = ["std", "local-offset"] }
+time = { version = "0.3", default-features = false, features = ["std", "local-offset", "parsing"] }
+roxmltree = "0.21"
 
 [dev-dependencies]
 wiremock = "0.6.5"

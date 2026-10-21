@@ -685,6 +685,170 @@ impl ServerProfile {
     }
 }
 
+/// One saved Torznab indexer.
+///
+/// An indexer is a read-only search source, not a client (SPEC.md non-negotiable
+/// 1). It has no password field: the API key lives in the OS keychain under
+/// `indexer:<id>` and never in this document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IndexerProfile {
+    /// UUID v4; keys the keychain account.
+    pub id: String,
+    /// Display name, for example "Anime Tosho".
+    pub name: String,
+    /// Scheme, host, and optional path prefix.
+    pub base_url: String,
+    /// Default /api.
+    pub api_path: String,
+    /// Whether searches include this indexer.
+    pub enabled: bool,
+    /// 1 to 50; lower wins when two indexers return the same release.
+    pub priority: u32,
+    /// Torznab category ids to send; empty means every category.
+    pub categories: Vec<u32>,
+    /// default or insecure.
+    pub tls_security: TlsSecurity,
+}
+
+impl Default for IndexerProfile {
+    /// A new indexer is ready to search: enabled, at the middle priority, at
+    /// the default API path, with certificate verification on.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            base_url: String::new(),
+            api_path: DEFAULT_API_PATH.to_string(),
+            enabled: true,
+            priority: DEFAULT_INDEXER_PRIORITY,
+            categories: Vec::new(),
+            tls_security: TlsSecurity::default(),
+        }
+    }
+}
+
+impl IndexerProfile {
+    /// The label shown in the manager and in search rows.
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.base_url.clone()
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Coerce a stored record into something usable, or drop it.
+    ///
+    /// A record is dropped when it has no id (nothing could key its keychain
+    /// entry) or no usable base URL (nothing could be searched). The URL is
+    /// rewritten into its normalized form so the manager shows what will be
+    /// dialled.
+    pub fn normalized(mut self) -> Option<Self> {
+        if self.id.trim().is_empty() {
+            return None;
+        }
+        self.id = self.id.trim().to_string();
+        self.base_url = normalize_base_url(&self.base_url)?;
+        self.api_path = normalize_api_path(&self.api_path);
+        self.name = self.name.trim().to_string();
+        if self.name.is_empty() {
+            if let Ok(url) = url::Url::parse(&self.base_url) {
+                if let Some(host) = url.host_str() {
+                    self.name = host.to_string();
+                }
+            }
+        }
+        self.priority = self
+            .priority
+            .clamp(MIN_INDEXER_PRIORITY, MAX_INDEXER_PRIORITY);
+        let mut seen: Vec<u32> = Vec::with_capacity(self.categories.len());
+        for category in &self.categories {
+            if !seen.contains(category) {
+                seen.push(*category);
+            }
+        }
+        self.categories = seen;
+        Some(self)
+    }
+}
+
+/// The lowest priority an indexer may have.
+pub const MIN_INDEXER_PRIORITY: u32 = 1;
+
+/// The highest priority an indexer may have.
+pub const MAX_INDEXER_PRIORITY: u32 = 50;
+
+/// The priority a new indexer starts at.
+pub const DEFAULT_INDEXER_PRIORITY: u32 = 25;
+
+/// The default Torznab API path.
+pub const DEFAULT_API_PATH: &str = "/api";
+
+/// Normalize a tracker base URL, or `None` when it cannot be one.
+///
+/// A user types `tracker.example.org` as often as `https://tracker.example.org`,
+/// so a missing scheme means https. A trailing slash is dropped because the API
+/// path always starts with one.
+///
+/// The query and fragment are cleared, and a URL that carries a credential is
+/// refused outright. The endpoint is built by appending the API path, so
+/// `https://h/?x=1` would become `https://h/?x=1/api?t=caps`, and a
+/// `user:pass@host` base URL would write a plaintext password into
+/// settings.json, which SPEC.md's fourth non-negotiable forbids.
+pub fn normalize_base_url(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let with_scheme = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    let url = url::Url::parse(&with_scheme).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if url.host_str().unwrap_or_default().is_empty() {
+        return None;
+    }
+    // A non-empty username, or a password of any length, means someone meant to
+    // send a credential, and settings.json must never hold one. A bare
+    // `https://@host` is not refused: the parser drops empty userinfo, so
+    // nothing would be stored and the endpoint still builds.
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let mut url = url;
+    url.set_query(None);
+    url.set_fragment(None);
+    let normalized = url.as_str().trim_end_matches('/').to_string();
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(normalized)
+}
+
+/// Normalize a tracker API path: a leading slash, and a default when empty.
+pub fn normalize_api_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return DEFAULT_API_PATH.to_string();
+    }
+    let with_slash = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+    let without_trailing = with_slash.trim_end_matches('/');
+    if without_trailing.is_empty() {
+        DEFAULT_API_PATH.to_string()
+    } else {
+        without_trailing.to_string()
+    }
+}
+
 /// One trusted certificate reference.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -812,6 +976,8 @@ pub struct Settings {
     pub ui: UiSettings,
     /// Saved servers.
     pub servers: Vec<ServerProfile>,
+    /// Saved Torznab indexers. Global, not per server.
+    pub indexers: Vec<IndexerProfile>,
     /// Trusted certificates.
     pub certificates: Vec<TrustedCertificate>,
     /// Window geometry.
@@ -837,6 +1003,7 @@ impl Default for Settings {
             automatic_updates: true,
             ui: UiSettings::default(),
             servers: Vec::new(),
+            indexers: Vec::new(),
             certificates: Vec::new(),
             window: WindowBounds::default(),
         }
@@ -858,6 +1025,18 @@ impl Settings {
         }
         self.window.width = self.window.width.max(MIN_WINDOW_WIDTH);
         self.window.height = self.window.height.max(MIN_WINDOW_HEIGHT);
+        let mut unique: Vec<IndexerProfile> = Vec::with_capacity(self.indexers.len());
+        for profile in std::mem::take(&mut self.indexers) {
+            let Some(profile) = profile.normalized() else {
+                continue;
+            };
+            if unique.iter().any(|existing| existing.id == profile.id) {
+                continue;
+            }
+            unique.push(profile);
+        }
+        self.indexers = unique;
+
         let mut seen_default = false;
         for server in &mut self.servers {
             if server.protocol != "https" {
@@ -899,6 +1078,27 @@ impl Settings {
     /// Immutable access to a profile by id.
     pub fn server(&self, id: &str) -> Option<&ServerProfile> {
         self.servers.iter().find(|server| server.id == id)
+    }
+
+    /// Mutable access to an indexer by id.
+    pub fn indexer_mut(&mut self, id: &str) -> Option<&mut IndexerProfile> {
+        self.indexers.iter_mut().find(|indexer| indexer.id == id)
+    }
+
+    /// Immutable access to an indexer by id.
+    pub fn indexer(&self, id: &str) -> Option<&IndexerProfile> {
+        self.indexers.iter().find(|indexer| indexer.id == id)
+    }
+
+    /// The indexers a search would contact: enabled, in priority order.
+    pub fn searchable_indexers(&self) -> Vec<&IndexerProfile> {
+        let mut indexers: Vec<&IndexerProfile> = self
+            .indexers
+            .iter()
+            .filter(|indexer| indexer.enabled)
+            .collect();
+        indexers.sort_by_key(|indexer| (indexer.priority, indexer.display_name()));
+        indexers
     }
 
     /// Remove a profile and every reference to it (FR-011).

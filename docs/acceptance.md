@@ -88,6 +88,38 @@ Release build, 2,000-row fixture, details closed:
 - RSS under 150 MB.
 - Applying a snapshot does not stall the UI long enough to drop a frame on the machine you used. Record RSS, binary size, and machine in `docs/DECISIONS.md`.
 
+## M9
+
+Torznab wire tests, no tracker:
+
+- `tests/torznab_map.rs` passes: caps limits, modes and nested categories; a search reading both the
+  `torznab:` and `newznab:` namespaces; the `enclosure` fallback for size; a missing or malformed
+  `pubDate` becoming no date; an item without a title being skipped; error documents for code 100,
+  “Missing parameter” and “Request limit reached”; a magnet built from a 40-hex and from a 32-character
+  base32 info hash; the caps and search URLs.
+- `tests/torznab_client.rs` passes: the request carries `t=caps` and `apikey`; the search carries
+  `t`, `q`, `cat`, `limit` and `extended`; 401, 403, 429 and 500 map to their sentences; a refused
+  connection is “The tracker is unreachable.”; an HTML page is “The tracker returned an invalid
+  response.”; and no failure message ever contains the key.
+
+Settings:
+
+- An indexer round-trips through `settings.json` and the saved file contains no key of any spelling.
+- An indexer with a blank or unusable URL is dropped on load; a bare host gains `https://`; `api_path`
+  gains its leading slash; priority is clamped to 1–50; a duplicate id is dropped.
+- `indexer_account(id)` is `indexer:<id>` and does not collide with the server account of the same id.
+
+UI, with a mock tracker (wiremock):
+
+- Test connection on a saved indexer shows the tracker's title, result limit and category count; on a
+  wrong key it shows “The tracker rejected the API key.” and the row keeps that sentence.
+- A search shows results from every enabled indexer, with one status line per indexer; a tracker that
+  fails shows its sentence while the other trackers' results stay listed.
+- Two trackers returning the same info hash produce one row.
+- Add on a result hands it to the normal add path and the torrent appears in the connected list.
+- The local “Search torrents…” field still filters only the loaded list and issues no request.
+- Deleting an indexer removes `indexer:<id>` from the keychain.
+
 ## Full pass
 
 Walk `SPEC.md` “Definition of done” on macOS. File any miss as a bug against the spec section, not as a new feature.

@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::persist::settings::{
     certs_dir, read_certificate_pem, ServerProfile, Settings, TlsSecurity, TrustedCertificate,
 };
+use crate::runtime::ensure_crypto_provider;
 use crate::transmission::error::{ErrorKind, RpcError};
 use crate::transmission::types::CertificateDescription;
 
@@ -37,18 +38,6 @@ pub const USER_AGENT: &str = concat!("rustmission/", env!("CARGO_PKG_VERSION"));
 
 /// The message used when the daemon never revealed its version (FR-006).
 pub const MISSING_VERSION: &str = "Transmission did not return its version";
-
-/// Install the rustls crypto provider exactly once per process.
-///
-/// reqwest is built with the provider-agnostic `rustls-no-provider` feature so
-/// the build never compiles aws-lc-sys; the provider therefore has to be
-/// selected explicitly before the first TLS handshake.
-fn ensure_crypto_provider() {
-    static ONCE: OnceLock<()> = OnceLock::new();
-    ONCE.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
 
 /// A raw RPC reply: the daemon's result string plus its arguments.
 #[derive(Debug, Clone)]

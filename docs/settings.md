@@ -1,6 +1,6 @@
 # Settings and persistence
 
-Store settings at `<config dir>/settings.json`. Store passwords only in the OS keychain, service `rustmission`, account `server:<server-id>`.
+Store settings at `<config dir>/settings.json`. Store passwords and tracker keys only in the OS keychain, service `rustmission`: account `server:<server-id>` for a server password, `indexer:<indexer-id>` for a tracker API key.
 
 On load, merge with defaults the way Electorrent’s `normalizeSettings` does: missing keys take the default, unknown keys are ignored. Corrupt JSON: move the file to `settings.json.bak` and start from defaults, then toast once that settings were reset.
 
@@ -34,6 +34,7 @@ Window bounds live in the same file under `window`.
     "details_tab": "info"
   },
   "servers": [],
+  "indexers": [],
   "certificates": [],
   "window": { "x": 0, "y": 0, "width": 1100, "height": 720, "maximized": false, "fullscreen": false }
 }
@@ -90,6 +91,44 @@ Window bounds live in the same file under `window`.
 `tls_security`: `default` | `insecure`.
 
 At most one server has `default: true`. Toggling one on clears the others.
+
+## Indexer object
+
+```json
+{
+  "id": "uuid",
+  "name": "",
+  "base_url": "https://tracker.example.org",
+  "api_path": "/api",
+  "enabled": true,
+  "priority": 25,
+  "categories": [],
+  "tls_security": "default"
+}
+```
+
+An indexer is a Torznab tracker consulted for search results; it is not a download client, and indexers
+are global rather than per server (`docs/DECISIONS.md`, 2026-10-20).
+
+There is no key field, by design: the API key lives in the keychain under `indexer:<indexer-id>` and
+never reaches this document. Deleting an indexer deletes that account.
+
+Normalize on load:
+
+- `base_url` is trimmed; a value with no `://` is given `https://`; the trailing `/` is removed. A
+  blank URL, a scheme other than http/https, or a host-less URL drops the whole indexer. Only the
+  origin survives: a `?query` or `#fragment` is cleared, because the request URL is built as
+  `{base_url}{api_path}` and `https://host/?x=1` would otherwise become
+  `https://host/?x=1/api?t=caps`. A URL carrying a username or password drops the indexer as well —
+  the settings document is plain JSON, and a credential in it would be a plaintext secret
+  (`SPEC.md`, non-negotiable 4). Keys belong in the keychain.
+- `api_path` gets a leading `/` and loses its trailing one; blank becomes `/api`.
+- `name` is trimmed, and a blank name falls back to the URL host.
+- `priority` is clamped to 1–50 (default 25). Lower is asked first.
+- `categories` are Torznab category ids, sorted and de-duplicated; empty means every category.
+- A blank `id` drops the indexer, and the first of two indexers sharing an id wins.
+
+Searching asks only the indexers with `enabled: true`, in priority order.
 
 ## General settings controls
 
@@ -157,6 +196,11 @@ Show:
 ## Certificates
 
 `certificates` is a list of `{ "fingerprint_sha256": "...", "pem_path": "certs/<fingerprint>.pem" }`. PEM files live under the config dir. The connection layer loads the PEM whose fingerprint matches the server’s `certificate_fingerprint`.
+
+## Indexer search is not a setting
+
+The tracker search overlay's query, type, category and results are memory-only, like the torrent list.
+The indexers themselves, their keys and their categories are settings or keychain entries.
 
 ## Sort and selection are not settings
 

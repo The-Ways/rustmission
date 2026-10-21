@@ -14,6 +14,7 @@ This is the persisted contract owned by `src/persist/`. It is the shape on disk 
 | `<config dir>/certs/<fingerprint_sha256>.pem` | One trusted certificate per file |
 | `<config dir>/logs/rustmission.log` | Release log, rotated at 1 MB, two files |
 | OS keychain, service `rustmission`, account `server:<server-id>` | The password |
+| OS keychain, service `rustmission`, account `indexer:<indexer-id>` | The tracker API key |
 
 `<config dir>` is `ProjectDirs::from("info", "theways", "rustmission")`.
 
@@ -46,6 +47,7 @@ This is the persisted contract owned by `src/persist/`. It is the shape on disk 
     "details_tab": "info"
   },
   "servers": [],
+  "indexers": [],
   "certificates": [],
   "window": { "x": 0, "y": 0, "width": 1100, "height": 720, "maximized": false, "fullscreen": false }
 }
@@ -121,6 +123,23 @@ This is the persisted contract owned by `src/persist/`. It is the shape on disk 
 | `default_upload_options` | object | Same fields as the add dialog minus the file tree; prefills the dialog and is used for silent adds |
 | `label_colors` | object | Label string → hue degrees 0–359 |
 
+## 4b. Indexer object
+
+| Field | Type | Default | Rules |
+| --- | --- | --- | --- |
+| `id` | string (UUID v4) | — | Keys the keychain account `indexer:<id>` |
+| `name` | string | `""` | Trimmed; empty falls back to the `base_url` host |
+| `base_url` | string | `""` | Trimmed; `https://` prefixed when the value has no scheme; trailing `/` removed; only the origin survives, so any `?query` or `#fragment` is cleared; only http and https with a host survive, and a URL carrying a username or password drops the whole indexer (no plaintext credentials in the settings document) |
+| `api_path` | string | `/api` | Leading `/` added, trailing `/` removed; blank becomes `/api` |
+| `enabled` | bool | `true` | Only enabled indexers are searched |
+| `priority` | number | `25` | Clamped to 1–50; lower is asked first, and orders both the search fan-out and the dedupe winner |
+| `categories` | array | `[]` | Torznab category ids, sorted and de-duplicated; empty means every category |
+| `tls_security` | string | `default` | `default` \| `insecure`; there is no pinned certificate for a tracker |
+
+Indexers are global, not per server. There is no key field: the API key lives in the keychain under
+`indexer:<id>` and never reaches this document. A blank `id` drops the indexer, and the first of two
+indexers sharing an id wins (`docs/DECISIONS.md`, 2026-10-20).
+
 ## 5. Window object
 
 | Field | Type | Default | Rules |
@@ -138,5 +157,6 @@ This is the persisted contract owned by `src/persist/`. It is the shape on disk 
 4. **Immediate save**: every control change saves on change, debounced 200 ms for text fields. There is no Save button.
 5. **No credentials**: the serializer has no password field, so a password cannot reach the file.
 6. **Certificate files**: a trusted certificate is written to `certs/<fingerprint_sha256>.pem` and referenced by `certificate_fingerprint` on the server. Removing the server removes both.
-7. **Keychain**: only `src/persist/secrets.rs` touches `keyring`; account format is exactly `server:<server-id>`.
+7. **Keychain**: only `src/persist/secrets.rs` touches `keyring`; account formats are exactly `server:<server-id>` for a password and `indexer:<id>` for a tracker API key. Deleting a server or an indexer deletes its account.
 8. **Selection is not a setting**: selection lives in memory only. Sort key, column order, enabled flags, and widths are per server and are persisted.
+9. **Tracker search state is not a setting**: the overlay's query, type, category and results live in memory only. The indexers, their keys and their categories do not.

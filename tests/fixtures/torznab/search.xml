@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:torznab="http://torznab.com/schemas/2015/feed" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+  <channel>
+    <title>Example Tracker</title>
+    <link>https://tracker.example.org</link>
+    <description>Example Tracker results</description>
+    <item>
+      <title>Example.Show.S01E01.1080p.WEB-DL</title>
+      <guid isPermaLink="true">https://tracker.example.org/download/1101</guid>
+      <link>https://tracker.example.org/download/1101</link>
+      <comments>https://tracker.example.org/details/1101</comments>
+      <pubDate>Sat, 18 Oct 2025 21:04:06 +0000</pubDate>
+      <enclosure url="https://tracker.example.org/download/1101" length="1610612736" type="application/x-bittorrent" />
+      <category>5040</category>
+      <torznab:attr name="category" value="5040" />
+      <torznab:attr name="size" value="1610612736" />
+      <torznab:attr name="seeders" value="42" />
+      <torznab:attr name="peers" value="48" />
+      <torznab:attr name="leechers" value="6" />
+      <torznab:attr name="infohash" value="0123456789ABCDEF0123456789ABCDEF01234567" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=Example" />
+      <newznab:attr name="seeders" value="42" />
+    </item>
+    <item>
+      <title>Another.Release.720p</title>
+      <guid>https://tracker.example.org/download/1102</guid>
+      <link>https://tracker.example.org/download/1102</link>
+      <pubDate>Sun, 19 Oct 2025 01:30:00 +0000</pubDate>
+      <enclosure url="https://tracker.example.org/download/1102" length="734003200" type="application/x-bittorrent" />
+      <torznab:attr name="seeders" value="3" />
+      <torznab:attr name="leechers" value="9" />
+    </item>
+    <item>
+      <title>Hash.Only.Release</title>
+      <guid>https://tracker.example.org/details/1103</guid>
+      <comments>https://tracker.example.org/details/1103</comments>
+      <pubDate>Mon, 20 Oct 2025 08:00:00 +0000</pubDate>
+      <torznab:attr name="size" value="104857600" />
+      <torznab:attr name="seeders" value="10" />
+      <torznab:attr name="infohash" value="AERUKZ4JVPG66AJDIVTYTK6N54ASGRLH" />
+    </item>
+    <item>
+      <guid>no-title</guid>
+      <link>https://tracker.example.org/download/1104</link>
+    </item>
+  </channel>
+</rss>

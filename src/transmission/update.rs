@@ -4,7 +4,6 @@
 //! running version. Nothing is ever downloaded or replaced: when a newer
 //! release exists, the application only points the user at its release page.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -30,21 +29,9 @@ pub struct UpdateInfo {
     pub url: String,
 }
 
-/// Install the rustls crypto provider exactly once per process.
-///
-/// reqwest is built with the provider-agnostic `rustls-no-provider` feature so
-/// the build never compiles aws-lc-sys; the provider therefore has to be
-/// selected explicitly before the first TLS handshake. The update check can
-/// run before any RPC client was built (on launch, with no connection), so it
-/// installs the provider itself; `install_default` reports an error on a
-/// second call, which is ignored, so this and the copy in `client.rs` cannot
-/// conflict.
-pub(crate) fn ensure_crypto_provider() {
-    static ONCE: OnceLock<()> = OnceLock::new();
-    ONCE.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
+/// The provider install now lives with the shared runtime, because the tracker
+/// layer needs it too and must not depend on this one.
+pub(crate) use crate::runtime::ensure_crypto_provider;
 
 /// Compare a release payload against the running version (FR-130).
 ///

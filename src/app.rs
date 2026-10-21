@@ -6,6 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use dioxus::prelude::*;
 
+use crate::indexer::session::{
+    CommandSender as IndexerCommandsSender, EventStream as IndexerStream,
+};
+use crate::indexer::types::Event as IndexerEvent;
 use crate::persist::settings::{ServerProfile, SettingsStore};
 use crate::platform;
 use crate::platform::magnet::{Inbox, Incoming};
@@ -21,6 +25,7 @@ use crate::transmission::types::{
 };
 use crate::ui::menu::MenuBar;
 use crate::ui::modals::ModalHost;
+use crate::ui::search::SearchOverlay;
 use crate::ui::settings::SettingsLayer;
 use crate::ui::titlebar::use_titlebar_bridge;
 
@@ -41,6 +46,21 @@ pub struct EventStreamContext(pub Arc<Mutex<Option<EventStream>>>);
 impl EventStreamContext {
     /// Wrap a fresh stream for the root component.
     pub fn new(stream: EventStream) -> Self {
+        Self(Arc::new(Mutex::new(Some(stream))))
+    }
+}
+
+/// The tracker worker's command channel, held as a context.
+#[derive(Clone)]
+pub struct IndexerCommands(pub IndexerCommandsSender);
+
+/// The tracker worker's event stream, taken exactly once by the root component.
+#[derive(Clone)]
+pub struct IndexerEventStreamContext(pub Arc<Mutex<Option<IndexerStream>>>);
+
+impl IndexerEventStreamContext {
+    /// Wrap a fresh stream for the root component.
+    pub fn new(stream: IndexerStream) -> Self {
         Self(Arc::new(Mutex::new(Some(stream))))
     }
 }
@@ -122,6 +142,23 @@ pub fn App() -> Element {
     use_effect(move || {
         let close_to_tray = state.settings.read().close_to_tray;
         platform::tray::set_close_to_tray(close_to_tray);
+    });
+
+    // The second worker answers tracker questions. It is a separate stream
+    // because a slow tracker must never delay a list refresh (SPEC.md
+    // §Indexers and tracker search).
+    let indexer_stream = use_context::<IndexerEventStreamContext>();
+    let indexer_slot = use_hook(move || indexer_stream.0.clone());
+    use_future(move || {
+        let slot = indexer_slot.clone();
+        async move {
+            let Some(mut stream) = slot.lock().ok().and_then(|mut slot| slot.take()) else {
+                return;
+            };
+            while let Some(event) = stream.recv().await {
+                apply_indexer_event(state, event);
+            }
+        }
     });
 
     let event_commands = commands.clone();
@@ -254,7 +291,11 @@ pub fn App() -> Element {
             // attributes drive the theme, the metric switches, and the space
             // the traffic lights take out of the title row on macOS; the
             // overlays live inside it so they inherit all of them.
-            class: if state.modal.read().is_some() { "app-root app-root--modal-open" } else { "app-root" },
+            class: if state.modal.read().is_some() || *state.search_open.read() {
+                "app-root app-root--modal-open"
+            } else {
+                "app-root"
+            },
             "data-theme": theme,
             "data-size": size,
             "data-sidebar": sidebar,
@@ -265,6 +306,9 @@ pub fn App() -> Element {
             NoticesHost {}
             if *state.settings_open.read() {
                 SettingsLayer {}
+            }
+            if *state.search_open.read() {
+                SearchOverlay {}
             }
         }
     }
@@ -415,6 +459,40 @@ pub fn apply_event(mut state: AppState, event: Event) {
         }
         Event::Notice(notice) => {
             state.notify(notice.kind, notice.title, notice.body);
+        }
+    }
+}
+
+/// Apply one tracker worker event to the interface state.
+pub fn apply_indexer_event(mut state: AppState, event: IndexerEvent) {
+    match event {
+        IndexerEvent::Indexers(indexers) => {
+            state.indexers.set(indexers);
+        }
+        IndexerEvent::SearchDone(outcome) => {
+            // One sentence only when every tracker failed: a release list from
+            // one tracker means "no releases matched" is the honest answer for
+            // the others, and each failure is already on its own line.
+            let failure = if outcome.all_failed() {
+                outcome.first_error()
+            } else {
+                None
+            };
+            let mut search = state.search.write();
+            search.running = false;
+            search.indexers = outcome.indexers;
+            search.results = outcome.results;
+            search.truncated = outcome.truncated;
+            search.error = failure;
+        }
+        IndexerEvent::KeyFailed { message, .. } => {
+            tracing::warn!(%message, "the tracker key could not be stored");
+            state.notify(
+                NoticeKind::Warning,
+                "Could not save the tracker key",
+                "The key was not written to the system keychain, so searches will keep asking for it."
+                    .to_string(),
+            );
         }
     }
 }

@@ -11,6 +11,7 @@ use dioxus::desktop::muda::accelerator::Accelerator;
 use dioxus::desktop::muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use dioxus::desktop::use_muda_event_handler;
 use dioxus::prelude::*;
+use dioxus::router::Navigator;
 
 use crate::persist::settings::Settings;
 use crate::state::{AppState, Modal};
@@ -46,6 +47,8 @@ pub mod id {
     pub const REMOVE_DATA: &str = "action.remove-data";
     pub const PAUSE_ALL: &str = "action.pause-all";
     pub const RESUME_ALL: &str = "action.resume-all";
+    pub const TRACKERS_SEARCH: &str = "trackers.search";
+    pub const TRACKERS_INDEXERS: &str = "trackers.indexers";
     pub const FULL_SCREEN: &str = "view.full-screen";
     pub const RELOAD: &str = "view.reload";
     pub const SERVER_SELECTION: &str = "server.selection";
@@ -81,6 +84,7 @@ pub fn build_menu(settings: &Settings, connected: bool) -> Menu {
     append_file_menu(&menu);
     append_edit_menu(&menu);
     append_actions_menu(&menu, connected);
+    append_trackers_menu(&menu);
     append_view_menu(&menu, settings);
     append_servers_menu(&menu, settings);
     append_window_menu(&menu);
@@ -221,6 +225,24 @@ fn append_actions_menu(menu: &Menu, connected: bool) {
     ACTIONS_SUBMENU.with(|slot| *slot.borrow_mut() = Some(actions));
 }
 
+/// The Trackers menu: the two ways into the tracker feature.
+fn append_trackers_menu(menu: &Menu) {
+    let trackers = submenu("Trackers");
+    let _ = trackers.append(&item(
+        id::TRACKERS_SEARCH,
+        "Search Trackers…",
+        true,
+        Some("CmdOrCtrl+K"),
+    ));
+    let _ = trackers.append(&item(
+        id::TRACKERS_INDEXERS,
+        "Indexer Manager…",
+        true,
+        Some("CmdOrCtrl+Shift+K"),
+    ));
+    let _ = menu.append(&trackers);
+}
+
 fn append_view_menu(menu: &Menu, settings: &Settings) {
     let view = submenu("View");
     let full_screen = if cfg!(target_os = "macos") {
@@ -336,6 +358,8 @@ pub enum MenuCommand {
     Action(TorrentAction),
     PauseAll,
     ResumeAll,
+    TrackerSearch,
+    Indexers,
     FullScreen,
     Reload,
     ServerSelection,
@@ -380,6 +404,8 @@ pub fn command_for(raw: &str) -> Option<MenuCommand> {
         REMOVE_DATA => MenuCommand::Action(TorrentAction::RemoveWithData),
         PAUSE_ALL => MenuCommand::PauseAll,
         RESUME_ALL => MenuCommand::ResumeAll,
+        TRACKERS_SEARCH => MenuCommand::TrackerSearch,
+        TRACKERS_INDEXERS => MenuCommand::Indexers,
         FULL_SCREEN => MenuCommand::FullScreen,
         RELOAD => MenuCommand::Reload,
         SERVER_SELECTION => MenuCommand::ServerSelection,
@@ -420,7 +446,12 @@ fn modal_for(command: &MenuCommand, ids: Vec<TorrentId>) -> Option<Modal> {
 }
 
 /// Run a menu command against the application state.
-pub fn run(command: MenuCommand, mut state: AppState, commands: &CommandSender) {
+pub fn run(
+    command: MenuCommand,
+    mut state: AppState,
+    commands: &CommandSender,
+    navigator: Navigator,
+) {
     let connected = state.connection.read().is_connected();
     let ids = state.selection.read().ordered();
     let has_selection = !ids.is_empty();
@@ -466,6 +497,10 @@ pub fn run(command: MenuCommand, mut state: AppState, commands: &CommandSender) 
                 action: TorrentAction::Start,
                 ids: Vec::new(),
             });
+        }
+        MenuCommand::TrackerSearch => state.search_open.set(true),
+        MenuCommand::Indexers => {
+            navigator.push(crate::route::Route::Indexers {});
         }
         MenuCommand::FullScreen => toggle_full_screen(),
         MenuCommand::Reload => {
@@ -580,11 +615,12 @@ fn toggle_full_screen() {
 pub fn MenuBar() -> Element {
     let state = use_context::<AppState>();
     let commands = use_context::<CommandSender>();
+    let navigator = use_navigator();
 
     use_muda_event_handler(move |event: &dioxus::desktop::muda::MenuEvent| {
         let raw = event.id().0.clone();
         if let Some(command) = command_for(&raw) {
-            run(command, state, &commands);
+            run(command, state, &commands, navigator);
         }
     });
 

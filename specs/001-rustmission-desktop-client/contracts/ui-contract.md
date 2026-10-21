@@ -10,8 +10,9 @@ This is the interface contract owned by `src/ui/` and `src/route.rs`. It fixes r
 | --- | --- | --- |
 | `/` | `Welcome` | No connected server |
 | `/torrents` | `Torrents` | Connected |
+| `/indexers` | `Indexers` | The user opened the indexer manager |
 
-Settings is a **layer over either route**, not a third route. Closing settings returns to the screen underneath. There is no client dropdown anywhere.
+Settings is a **layer over any route**, not a route of its own. Closing settings returns to the screen underneath. The tracker search overlay is a layer too: it opens over whichever route is underneath. There is no client dropdown anywhere (`docs/DECISIONS.md`, 2026-10-20).
 
 ## 2. Welcome screen
 
@@ -122,6 +123,7 @@ Enabled only with a selection except where noted.
 - **File**: Add Torrent (`Cmd/Ctrl+O`), Add Torrent (Advanced) (`Cmd/Ctrl+Alt+O` on macOS, `Ctrl+Shift+O` elsewhere), Paste Torrent URL (`Cmd/Ctrl+I`), Paste Torrent URL (Advanced) (`Cmd/Ctrl+Alt+I` or `Ctrl+Shift+I`). On Windows and Linux, Settings (`Ctrl+,`) and Exit also live here.
 - **Edit**: Undo, Redo, Find (`Cmd/Ctrl+F`), Cut, Copy, Paste, Select All (`Cmd/Ctrl+A`). Undo/redo/cut/copy/paste are the native text commands when a field is focused; Select All selects torrents when the table is focused and text when a field is focused.
 - **Actions**: the context-menu items. When disconnected, disabled and labelled "No actions available".
+- **Trackers**: "Search Trackers…" (`Cmd/Ctrl+K`) opens the tracker search overlay. "Indexer Manager…" (`Cmd/Ctrl+Shift+K`) opens `/indexers`.
 - **View**: Toggle Full Screen (`Ctrl+Cmd+F` on macOS, `F11` elsewhere). Reload and devtools only when `debug_mode` is on (`Cmd/Ctrl+R`, and `Alt+Cmd+I` or `Ctrl+Shift+I`).
 - **Servers**: "Server selection…" opens settings on the Servers tab. "Add new server…" (`Cmd/Ctrl+N`) opens settings on Connection with a blank server. "Set current as default" is enabled when a server is active. Then a radio list of saved servers with accelerators `Cmd/Ctrl+1` through `Cmd/Ctrl+0` for the first ten. The label is the custom name, or `Transmission @ <host>`.
 - **Window**: Minimize, Close. On macOS also Zoom and Bring All to Front. Close respects `close_to_tray`: hide to the tray instead of quitting when that setting is on.
@@ -152,6 +154,17 @@ Enabled only with a selection except where noted.
 | Set Speed Limits | download KB/s and upload KB/s; shows the current value when every selected torrent shares it |
 | Set Ratio | a number field (`min=0`, `step=0.01`); shows the shared current limit when all selected torrents agree; applying sets `seedRatioMode` to 1 |
 | Delete confirmation | names the count: one torrent uses its display name in quotes, many use "these N torrents". Buttons: Cancel and Delete |
+| Indexer form | name, tracker URL, API path, API key (a password field that is never read back), Remove the stored key, Enabled, Allow insecure TLS, priority 1–50, comma-separated categories, and a preset select. Footer: Test connection, Cancel, Save. Only the URL is required: "Enter the tracker URL, for example https://tracker.example.org." |
+| Indexer removal | names the indexer and says its key is deleted from the keychain. Buttons: Cancel and Remove |
+| Tracker search | a wide overlay, not a small box: query field (autofocused), search type, category (from tested indexers' caps), Search; one row per release with Add and Copy; one status line per indexer; Escape closes |
+
+## 8b. Indexer manager page
+
+`/indexers` fills the window: a title row ("Indexers", Add indexer, Back), then the list.
+
+- One row per configured indexer: display name, `base_url` + `api_path`, "Priority N · N categories" or "Every category", "API key stored" or "No API key", and the last test's caps summary or failure sentence ("Not tested yet" before the first). Actions: an Enabled checkbox that saves at once, Edit, Test, Delete.
+- Empty state: "No indexers are configured yet. Add one to search trackers." Above a non-empty list, one hint: "A Torznab tracker is a search source. Every torrent is downloaded by Transmission."
+- Back returns to the previous page, or `/torrents` when there is none.
 
 ## 9. Settings shell
 
