@@ -12,7 +12,19 @@ Functional source of truth: every user-visible Transmission behavior in Electorr
 - `Electorrent/src/renderer/app/bittorrent/transmission/`
 - the shared torrent page, settings, menus, and modals those files drive
 
-Transmission is the only server. Do not add µTorrent, qBittorrent, rTorrent, Deluge, Synology Download Station, aria2, or a mock client. Do not leave a client-plugin interface “for later” unless a milestone explicitly asks for an internal trait. The UI must not offer a client picker.
+Transmission is the only torrent client. Do not add µTorrent, qBittorrent, rTorrent, Deluge, Synology Download Station, aria2, or a mock client. Do not leave a client-plugin interface “for later” unless a milestone explicitly asks for an internal trait. The UI must not offer a client picker.
+
+A Torznab tracker is not a client and does not change that sentence. rustmission may query a tracker for release metadata (Indexers and tracker search, below), but every torrent still enters the daemon through Transmission, and rustmission never downloads a piece itself.
+
+## Indexers and tracker search
+
+rustmission manages its own list of Torznab indexers and searches them from the app. This is Prowlarr’s indexer management and in-app search, implemented against the public Torznab protocol rather than by talking to a Prowlarr server.
+
+- **Indexer management** is a page of its own (`/indexers`): add, edit, enable or disable, reorder by priority, test, and delete a Torznab indexer. A test asks the tracker for its capabilities and shows the title, the limits, and the categories it advertises.
+- **Tracker search** is an overlay on top of whichever screen is open: a query, a search type, an optional Torznab category, and one row per release. A row is added to the connected Transmission server through the ordinary add path, so the add dialog, the default upload options, the duplicate warning, and the “queued while disconnected” behaviour all apply unchanged.
+- The action header’s “Search torrents…” field keeps filtering the local list only. It never reaches the network.
+- Indexer keys live in the OS keychain under the account `indexer:<indexer-id>`, never in the settings document.
+- The protocol surface is `t=caps` and `t=search|movie|tvsearch|music|book` with `extended=1`. Cardigann-style per-site scrapers, RSS-per-site feeds, Prowlarr’s own trailer/`newznab` variants, download-client proxying, per-indexer statistics history, and any rate-limit scheduler are out of scope.
 
 ## Stack
 
@@ -54,7 +66,7 @@ Implement milestone 0 before feature work. Each milestone ends with its acceptan
 
 ## Non-negotiable constraints
 
-1. **Transmission only.** RPC method names, field names, and units follow the [Transmission RPC specification](https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md). `docs/transmission.md` selects which of those calls rustmission uses and how the UI maps them.
+1. **Transmission only.** RPC method names, field names, and units follow the [Transmission RPC specification](https://github.com/transmission/transmission/blob/main/docs/rpc-spec.md). `docs/transmission.md` selects which of those calls rustmission uses and how the UI maps them. A Torznab tracker is a read-only search source; it is not a torrent client and it never receives torrents.
 2. **Lightweight.** Release builds must meet the budgets in `docs/architecture.md`. Meet them by doing less work, not by adding caches that retain whole RPC payloads.
 3. **Slim list polls.** The recurring torrent list request must not ask for `files`, `fileStats`, `peers`, `pieces`, `priorities`, or `wanted`. Those are detail-panel requests.
 4. **Passwords stay in the keychain.**
@@ -66,6 +78,7 @@ Implement milestone 0 before feature work. Each milestone ends with its acceptan
 
 - Any torrent daemon other than Transmission.
 - A built-in torrent engine. rustmission never downloads pieces itself. It only calls Transmission RPC.
+- Cardigann-style per-site scrapers, RSS-per-site feeds, and Prowlarr’s 500-entry tracker catalogue. rustmission implements the Torznab protocol only; a tracker it cannot reach over Torznab is not a supported indexer.
 - Electorrent’s Squirrel installer and `electron-updater` pipeline. Updates, if implemented, use the mechanism in `docs/desktop.md`.
 - Pixel-matching Electorrent screenshots.
 - Plugins, themes beyond light / dark / system, or a web-hosted mode in v1.
@@ -99,6 +112,7 @@ rustmission/
     route.rs
     state.rs
     format.rs
+    runtime.rs
     transmission/
       mod.rs
       client.rs
@@ -106,6 +120,14 @@ rustmission/
       types.rs
       map.rs
       error.rs
+    indexer/
+      mod.rs
+      client.rs
+      session.rs
+      types.rs
+      map.rs
+      error.rs
+      catalog.rs
     persist/
       settings.rs
       secrets.rs
@@ -149,5 +171,6 @@ A user on macOS can:
 7. Open details and edit files, peers, and trackers.
 8. Change every setting in `docs/settings.md`, quit, relaunch, and see the same settings and window bounds.
 9. Stay under the performance budgets with 2,000 torrents.
+10. Add a Torznab indexer, test it, search it from the app, and add a release it returns to the connected server.
 
 Windows and Linux must pass the same functional checks, with the platform exceptions in `docs/desktop.md`.

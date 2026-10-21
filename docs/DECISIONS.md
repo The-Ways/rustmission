@@ -1042,3 +1042,160 @@ minimize or nothing; the preference is not read. And the drag is a hop - page
 listener, `document::eval`, a signal, an effect - so a press moves the window
 from the second frame of the gesture, the same hop Tauri's `startDragging`
 makes, not from the frame the press landed on.
+
+## 2026-10-20 - Indexers speak Torznab directly; no Prowlarr server is contacted (SPEC.md §Indexers and tracker search, §Out of scope)
+
+Prowlarr is two things: a manager for indexers, and a proxy that a download
+client asks for releases. rustmission could have implemented either shape. It
+could talk to a running Prowlarr instance's `/api/v1/search`, which would have
+solved "500+ trackers" instantly, because Prowlarr would have done the
+scraping; or it could speak the tracker protocol itself.
+
+The first was rejected because it contradicts what rustmission is: the app is
+a single-binary remote for one daemon, and a Prowlarr dependency would add a
+second server to configure, a second API key to lose, a second process to
+keep running, and an error surface the user cannot act on when it is absent.
+The user's decision was explicit - implement Torznab inside rustmission - and
+`SPEC.md` now records the wire-level consequence.
+
+What that costs is the catalogue. Prowlarr's 500+ trackers are Cardigann
+definitions: `https://indexers.prowlarr.com/master/12` answers with 580
+records, every one of them `protocol="torrent"` and
+`implementation="cardigann"` (442 private, 80 public, 58 semi-private, and
+only five mentioning Torznab). Each record is a YAML document of selectors,
+login steps, and category mappings against one site's HTML or private API, and
+`src/NzbDrone.Core/Indexers/Definitions/Cardigann/Cardigann.cs` turns it into
+requests. Reproducing that is a scraping engine, not an indexer manager, and
+`SPEC.md` puts it out of scope.
+
+What Prowlarr itself ships as pure Torznab is three presets -
+`src/NzbDrone.Core/Indexers/Definitions/Torznab/Torznab.cs:91-97` lists
+AnimeTosho (`https://feed.animetosho.org`, `/api`), Torrent Network
+(`https://tntracker.org`, `/api/torznab/api`), and a Generic Torznab with no
+URL. Cardigann and the two newznab-like base definitions are filtered out of
+`/api/v1/indexer/schema` entirely (`IndexerFactory.cs:166-183`), which is why
+the Prowlarr UI does not offer them as browsable entries.
+
+`src/indexer/catalog.rs` therefore ships exactly those presets and the custom
+entry, and the honest position is stated in the app and in the docs: an
+indexer is a Torznab endpoint. Every private tracker that publishes one works;
+a tracker that only Prowlarr's YAML knows does not.
+
+Two consequences worth naming rather than discovering later. Indexers are
+global, not per Transmission server, because a release is just a magnet or a
+`.torrent` URL and it belongs to whichever server happens to be connected;
+`ServerProfile` therefore keeps no indexer list. And an indexer never receives
+a torrent: the search hands a `GrabLink` to `state::begin_add`, which is the
+same path drag-and-drop, the clipboard, and the OS magnet protocol already
+use, so a tracker result cannot skip the add dialog, the default upload
+options, the duplicate warning, or the "queued while disconnected" parking.
+
+Prowlarr is GPL-3.0 and rustmission is MIT. No Prowlarr source, fixture, or
+definition file was copied; the protocol was implemented from the published
+Torznab 1.0 and Newznab attribute specifications.
+
+## 2026-10-20 - The indexer manager is a third route and tracker search is an overlay (docs/ui.md §Routes, §Tracker search)
+
+`docs/ui.md` opened with "Two routes", and settings is deliberately not one of
+them: it is a layer over whichever screen is open, because closing it must
+return you exactly where you were. Both new surfaces were measured against
+that rule.
+
+The indexer manager could have been a Settings tab - it is, after all, a list
+of configured things, like Servers. It was rejected because it is not a
+setting: adding an indexer means typing a URL, pressing Test, and reading a
+capability table that can be taller than the settings pane, and Prowlarr
+itself treats its indexer page as the main screen of the app, not a preference.
+A separate OS window would have been the other reading of "dedicated full
+window", and `SPEC.md` non-negotiable 5 ("One process, one window") forbids it.
+So `/indexers` is a route: it replaces the torrent list while it is open, it
+has its own title row, and Back returns to the list. `src/route.rs` says so in
+its comment, next to the note that settings is not a route.
+
+Tracker search could have been a third field in the action header, or a mode
+switched into the torrent table. It was rejected because the two searches have
+nothing in common: the local one filters rows that are already in memory and
+answers in microseconds, while a tracker search is a network round trip with a
+per-tracker outcome and a result list that can be 500 rows long. Sharing a
+field would have made the debounce, the empty state, and the failure banner
+mean two different things. `src/ui/search.rs` is a wide overlay instead,
+rendered over any route from `src/app.rs`, opened by `CmdOrCtrl+K` or the
+header's "Search trackers" button, and closed by Escape or its close button.
+The header's existing "Search torrents…" field is untouched, and
+`docs/ui.md` now says explicitly that it never reaches the network.
+
+## 2026-10-20 - Indexer keys get their own keychain accounts, the XML parser is roxmltree, and the errors get their own vocabulary
+
+Three small decisions that each had an obvious alternative.
+
+Indexer API keys could have ridden on `SecretStore`'s existing server-id
+signature by pretending an indexer is a server (`server:<indexer-uuid>`). That
+works until someone reads the keychain, and it makes deletion of a server and
+deletion of an indexer indistinguishable. `src/persist/secrets.rs` now takes
+the account string itself: `account(server_id)` still builds `server:<id>`,
+`indexer_account(indexer_id)` builds `indexer:<id>`, and `KeyringStore` uses
+the account verbatim. This is a breaking trait change with three call sites in
+`src/transmission/session.rs` (:309, :313, :447) and one test, all updated in
+the same commit, and it keeps the invariant the test asserts: no secret
+reaches the settings document.
+
+XML could have been parsed with `quick-xml`, `xml-rs`, or a hand-written
+scanner. `roxmltree 0.21` was chosen because it is a read-only DOM over a
+borrowed string with no entity expansion and no IO, its entire dependency
+graph is `memchr`, and `memchr` is already in `Cargo.lock`. The Torznab feeds
+this app reads are two to six hundred kilobytes of flat RSS, so a DOM costs
+nothing that matters here. `quick-xml` would have been defensible too; the
+deciding factor was that namespace handling and "both `torznab:` and
+`newznab:` attribute prefixes, and a feed that forgot the namespace entirely"
+are three lines with `roxmltree` and a state machine without it. Timestamps
+are parsed with `time`'s `Rfc2822`, which meant adding the crate's existing
+`parsing` feature; `time-macros` and every other crate were already in the
+lock, so the crate graph does not change.
+
+The indexer errors could have reused `transmission::error::ErrorKind`. They do
+not, because its sentences name the daemon ("Client is unreachable.",
+"Incorrect username or password.") and a tracker is not a client with a
+password. `src/indexer/error.rs` is a parallel, deliberately separate map onto
+the same shape: eight kinds, one sentence each, detail in parentheses. The
+duplication is eleven lines, and it buys the user a message that says "tracker"
+when a tracker failed and "client" when the daemon did.
+
+## 2026-10-20 - Two background tasks share one tokio runtime (docs/architecture.md §Process)
+
+The indexer worker needs a runtime, and the only one in the process belonged to
+`src/transmission/session.rs:65`, where `runtime()` built a two-thread
+multi-thread runtime behind a `OnceLock` for the daemon worker. The indexer
+worker could have called it - a single import - but then the indexer's own
+module reads as if it runs on the Transmission layer's scheduler, and a reader
+asking "which runtime does a tracker search use" gets the wrong answer.
+
+`src/runtime.rs` now holds `pub fn runtime() -> &'static Runtime` and its doc
+says what it is: the one runtime the background workers share.
+`src/transmission/session.rs` re-exports it (`pub use crate::runtime::runtime;`)
+so its twelve call sites and its public path are unchanged, and
+`src/indexer/session.rs` takes the same handle. Two threads is still the
+number: a tracker search is IO-bound and each request is its own task, so the
+worker count does not need to grow with the indexer count.
+
+Each worker still owns its own HTTP client and its own in-flight generation
+counter, and the two never share a `Session`, a session id, or a request
+generation. `docs/architecture.md` now draws them as two arrows out of
+`AppState` rather than one.
+
+## 2026-10-20 - The Torznab fixtures are written from the protocol, not recorded from a tracker (tests/fixtures/torznab)
+
+Every other wire fixture in this repo is a recording, and
+`docs/DECISIONS.md` argues at length that a body claiming to be "what
+Transmission sends" must come from a recorded fixture. The Torznab fixtures
+cannot follow that rule: from this machine `feed.animetosho.org` does not
+resolve and `tntracker.org` closes the connection, so there was nothing to
+record.
+
+`tests/fixtures/torznab/PROVENANCE.md` therefore says the opposite of the
+other fixtures, in the same place a reader looks for the provenance: these
+three documents were written by hand from the published Torznab 1.0 and
+Newznab attribute specifications, they are not recordings, no host answered,
+and no bytes were copied from the Prowlarr repository, which is GPL-3.0 while
+this program is MIT. The live-tracker checks in `docs/validation.md` are
+marked MISS for the same reason and must be re-run by a user with a reachable
+tracker.

@@ -13,7 +13,10 @@ use dioxus::prelude::*;
 use single_instance::SingleInstance;
 use tracing_subscriber::fmt::MakeWriter;
 
-use rustmission::app::{reset_notice, App, EventStreamContext, StartupNotice};
+use rustmission::app::{
+    reset_notice, App, EventStreamContext, IndexerCommands, IndexerEventStreamContext,
+    StartupNotice,
+};
 use rustmission::persist::settings::{
     config_dir, load_from, settings_path, Settings, SettingsStore, DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
@@ -82,6 +85,9 @@ fn main() {
     let store = SettingsStore::new(settings_path(), settings.clone());
 
     let (commands, events) = session::start(store.clone());
+    // Trackers are a second, independent worker: a slow or dead tracker must
+    // never hold up a list refresh (SPEC.md §Indexers and tracker search).
+    let (indexer_commands, indexer_events) = rustmission::indexer::session::start(store.clone());
 
     // Everything inbound that is not the user's own click lands in this queue:
     // the launch argument, a URL the operating system opens while the
@@ -134,6 +140,8 @@ fn main() {
         .with_context(store)
         .with_context(commands)
         .with_context(EventStreamContext::new(events))
+        .with_context(IndexerCommands(indexer_commands))
+        .with_context(IndexerEventStreamContext::new(indexer_events))
         .with_context(inbox)
         .with_context(startup_notice)
         .launch(App);

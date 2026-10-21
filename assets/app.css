@@ -1123,3 +1123,185 @@ input, select, textarea {
 .toast__action:hover {
   background: var(--hover-bg);
 }
+
+/* ==========================================================================
+   19. Trackers: the indexer manager and the tracker search overlay
+   ========================================================================== */
+/* The manager is a page, so it fills the window like the torrents page does:
+   a title row, then a scrolling body (docs/ui.md §Indexer manager). */
+.indexers {
+  display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--bg); color: var(--fg);
+}
+/* The header fills the window's title row (.titlebar), which already draws the
+   height and the traffic-light inset. */
+.indexers__header {
+  flex: 1 1 auto; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-width: 0;
+}
+.indexers__title {
+  font-size: var(--fs-title); font-weight: var(--fw-semibold); white-space: nowrap;
+}
+.indexers__actions {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-3);
+}
+.indexers__body {
+  flex: 1 1 auto; min-height: 0; overflow: auto; padding: var(--space-5);
+}
+.indexers__hint {
+  margin-bottom: var(--space-5); font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.indexers__list {
+  display: flex; flex-direction: column; overflow: hidden; background: var(--bg-elevated);
+  border: 1px solid var(--border); border-radius: var(--radius);
+}
+.indexers__row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-5);
+  padding: var(--space-4) var(--space-5); border-bottom: 1px solid var(--border);
+}
+.indexers__row:last-child {
+  border-bottom: 0;
+}
+.indexers__row:hover {
+  background: var(--hover-bg);
+}
+.indexers__main {
+  display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
+}
+.indexers__name {
+  font-weight: var(--fw-semibold);
+}
+.indexers__address {
+  font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--fg-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.indexers__meta {
+  font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.indexers__key {
+  font-size: var(--fs-meta); color: var(--success);
+}
+.indexers__key--missing {
+  color: var(--fg-subtle);
+}
+.indexers__status {
+  font-size: var(--fs-meta); color: var(--fg-muted);
+}
+.indexers__status--bad {
+  color: var(--danger);
+}
+.indexers__status--none {
+  color: var(--fg-subtle);
+}
+.indexers__row-actions {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-3);
+}
+.indexers__toggle {
+  display: inline-flex; align-items: center; gap: var(--space-2); color: var(--fg-muted);
+  font-size: var(--fs-meta); cursor: pointer;
+}
+.indexers__toggle input {
+  margin: 0; accent-color: var(--accent);
+}
+.indexers__empty {
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-5);
+  padding: var(--space-6) var(--space-5); color: var(--fg-muted); text-align: center;
+}
+/* The add/edit form: the same fields the modal body already styles, stacked. */
+.indexer-form {
+  display: flex; flex-direction: column;
+}
+.indexer-form .field:last-of-type {
+  margin-bottom: 0;
+}
+.field--inline {
+  display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3);
+}
+.field--inline > input {
+  flex: 0 0 auto; margin: 0; accent-color: var(--accent);
+}
+.field--inline > span {
+  font-size: var(--fs-meta); color: var(--fg-muted);
+}
+/* A titled modal header: the title keeps its own type, the row owns the rule. */
+.modal__header {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--border);
+}
+.modal__header .modal__title {
+  padding: 0; border-bottom: 0;
+}
+.modal__note {
+  padding: 0; margin-top: var(--space-4); font-size: var(--fs-meta); color: var(--fg-muted);
+}
+.modal__spacer {
+  flex: 1 1 auto;
+}
+.modal--indexer {
+  width: 520px;
+}
+.modal--confirm {
+  width: 420px;
+}
+/* The tracker search overlay is wide and tall enough for a result table, so it
+   is the one modal with a fixed box instead of a hugging one. */
+.modal--tsearch {
+  width: min(1000px, 94vw); height: min(78vh, 780px);
+}
+.tsearch__bar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-4);
+  padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--border);
+}
+.tsearch__query {
+  flex: 1 1 auto; min-width: 0;
+}
+.tsearch__kind, .tsearch__category {
+  flex: 0 0 auto; height: 28px; padding: 0 var(--space-4); color: var(--fg);
+  background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.tsearch__kind:disabled, .tsearch__category:disabled {
+  color: var(--fg-disabled); cursor: default;
+}
+.tsearch__go {
+  flex: 0 0 auto;
+}
+.tsearch__list {
+  flex: 1 1 auto; min-height: 0; overflow: auto;
+}
+.tsearch__row {
+  display: flex; align-items: center; gap: var(--space-4);
+  padding: var(--space-3) var(--space-6); border-bottom: 1px solid var(--border);
+}
+.tsearch__row:hover {
+  background: var(--hover-bg);
+}
+.tsearch__meta {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--space-1);
+}
+.tsearch__title {
+  padding: 0; overflow: hidden; color: var(--fg); background: none; border: 0;
+  font: inherit; font-weight: var(--fw-medium); text-align: left; text-overflow: ellipsis;
+  white-space: nowrap; cursor: pointer;
+}
+.tsearch__title:hover {
+  text-decoration: underline;
+}
+.tsearch__sub {
+  font-size: var(--fs-meta); color: var(--fg-subtle); font-family: var(--font-mono);
+}
+.tsearch__actions {
+  flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-3);
+}
+.tsearch__empty {
+  flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: var(--space-5); padding: var(--space-6); color: var(--fg-muted); text-align: center;
+}
+.tsearch__empty--error {
+  color: var(--danger);
+}
+.tsearch__status {
+  flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: var(--space-4);
+  padding: var(--space-3) var(--space-6); border-top: 1px solid var(--border);
+  font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.tsearch__line--bad {
+  color: var(--danger);
+}

@@ -9,10 +9,13 @@
 
 use std::collections::BTreeMap;
 
-use rustmission::persist::secrets::{account, MemorySecretStore, SecretStore, SERVICE};
+use rustmission::persist::secrets::{
+    account as account_of_server, indexer_account, MemorySecretStore, SecretStore, SERVICE,
+};
 use rustmission::persist::settings::{
-    load_from, save_to, Column, ColumnKey, ServerProfile, Settings, TrustedCertificate,
-    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    load_from, save_to, Column, ColumnKey, IndexerProfile, ServerProfile, Settings,
+    TrustedCertificate, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH,
 };
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -254,16 +257,36 @@ fn the_serialized_document_never_contains_a_password_field() {
 fn secrets_live_in_the_keychain_under_the_server_account() {
     let store = MemorySecretStore::default();
     let id = "22222222-2222-4222-8222-222222222222";
-    assert_eq!(account(id), "server:22222222-2222-4222-8222-222222222222");
+    let account = account_of_server(id);
+    assert_eq!(account, "server:22222222-2222-4222-8222-222222222222");
     assert_eq!(SERVICE, "rustmission");
 
-    assert_eq!(store.get(id), None);
-    store.set(id, "hunter2").expect("set");
-    assert_eq!(store.get(id), Some("hunter2".to_string()));
-    store.delete(id).expect("delete");
-    assert_eq!(store.get(id), None);
+    assert_eq!(store.get(&account), None);
+    store.set(&account, "hunter2").expect("set");
+    assert_eq!(store.get(&account), Some("hunter2".to_string()));
+    store.delete(&account).expect("delete");
+    assert_eq!(store.get(&account), None);
     // Deleting twice is not an error.
-    store.delete(id).expect("delete again");
+    store.delete(&account).expect("delete again");
+}
+
+#[test]
+fn a_tracker_key_gets_its_own_account_namespace() {
+    let store = MemorySecretStore::default();
+    let id = "33333333-3333-4333-8333-333333333333";
+    let account = indexer_account(id);
+    assert_eq!(account, "indexer:33333333-3333-4333-8333-333333333333");
+    assert_ne!(account, account_of_server(id), "the two namespaces differ");
+
+    assert_eq!(store.get(&account), None);
+    store.set(&account, "tracker-key").expect("set");
+    assert_eq!(store.get(&account), Some("tracker-key".to_string()));
+    // A server under the same id keeps its own entry.
+    let server = account_of_server(id);
+    store.set(&server, "hunter2").expect("set server");
+    store.delete(&account).expect("delete");
+    assert_eq!(store.get(&account), None);
+    assert_eq!(store.get(&server), Some("hunter2".to_string()));
 }
 
 #[test]
@@ -602,6 +625,16 @@ fn fully_customised() -> Settings {
         details_height_px: 320,
         details_tab: "peers".to_string(),
     };
+    settings.indexers = vec![IndexerProfile {
+        id: "44444444-4444-4444-8444-444444444444".to_string(),
+        name: "Example Tracker".to_string(),
+        base_url: "https://tracker.example.org".to_string(),
+        api_path: "/api/torznab/api".to_string(),
+        enabled: false,
+        priority: 7,
+        categories: vec![2000, 5040],
+        tls_security: TlsSecurity::Insecure,
+    }];
     settings.window = WindowBounds {
         x: 240,
         y: 120,
@@ -872,4 +905,126 @@ fn a_document_written_by_an_older_release_still_loads() {
     assert!(outcome.settings.close_to_tray);
     assert!(outcome.settings.automatic_updates);
     assert_eq!(outcome.settings.ui.details_height_px, 280);
+}
+
+#[test]
+fn an_indexer_round_trips_and_keeps_no_key_in_the_document() {
+    let dir = temp_dir("indexers-round-trip");
+    let path = dir.join("settings.json");
+
+    let mut settings = Settings::default();
+    settings.indexers = vec![IndexerProfile {
+        id: "55555555-5555-4555-8555-555555555555".to_string(),
+        name: "Anime Tosho".to_string(),
+        base_url: "https://feed.animetosho.org".to_string(),
+        api_path: "/api".to_string(),
+        enabled: true,
+        priority: 12,
+        categories: vec![5070],
+        tls_security: Default::default(),
+    }];
+    settings.normalize();
+    save_to(&path, &settings).expect("save");
+
+    let loaded = load_from(&path).settings;
+    assert_eq!(loaded.indexers, settings.indexers);
+
+    // The key belongs to the keychain, so no spelling of it may appear here.
+    let text = std::fs::read_to_string(&path).expect("read");
+    for forbidden in ["api_key", "apiKey", "apikey", "key", "secret", "password"] {
+        assert!(
+            !text.to_lowercase().contains(&forbidden.to_lowercase()),
+            "the document mentions {forbidden}: {text}"
+        );
+    }
+}
+
+#[test]
+fn an_indexer_with_no_usable_url_is_dropped_on_load() {
+    let dir = temp_dir("indexers-dropped");
+    let path = dir.join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "indexers": [
+                { "id": "keep", "name": "Good", "base_url": "tracker.example.org" },
+                { "id": "drop", "name": "Bad", "base_url": "   " },
+                { "id": "keep", "name": "Copy", "base_url": "https://copy.example.org" },
+                { "id": "", "name": "Anonymous", "base_url": "https://anon.example.org" }
+            ]
+        }"#,
+    )
+    .expect("write");
+
+    let settings = load_from(&path).settings;
+    assert_eq!(settings.indexers.len(), 1, "{:?}", settings.indexers);
+    let indexer = &settings.indexers[0];
+    assert_eq!(indexer.id, "keep");
+    assert_eq!(indexer.base_url, "https://tracker.example.org");
+    assert_eq!(indexer.api_path, "/api", "the default path is filled in");
+    assert!(indexer.enabled, "a new indexer is enabled");
+    assert_eq!(indexer.priority, 25, "the default priority is filled in");
+}
+
+#[test]
+fn indexer_priorities_are_clamped_into_the_offered_range() {
+    let dir = temp_dir("indexers-priority");
+    let path = dir.join("settings.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "indexers": [
+                { "id": "low", "base_url": "https://a.example.org", "priority": 0 },
+                { "id": "high", "base_url": "https://b.example.org", "priority": 51 }
+            ]
+        }"#,
+    )
+    .expect("write");
+
+    let settings = load_from(&path).settings;
+    let priorities: Vec<u32> = settings
+        .indexers
+        .iter()
+        .map(|indexer| indexer.priority)
+        .collect();
+    assert_eq!(priorities, vec![1, 50]);
+}
+
+#[test]
+fn only_enabled_indexers_are_searched_and_priority_orders_them() {
+    let mut settings = Settings::default();
+    settings.indexers = vec![
+        IndexerProfile {
+            id: "slow".to_string(),
+            name: "Slow".to_string(),
+            base_url: "https://slow.example.org".to_string(),
+            enabled: true,
+            priority: 40,
+            ..IndexerProfile::default()
+        },
+        IndexerProfile {
+            id: "off".to_string(),
+            name: "Off".to_string(),
+            base_url: "https://off.example.org".to_string(),
+            enabled: false,
+            priority: 1,
+            ..IndexerProfile::default()
+        },
+        IndexerProfile {
+            id: "first".to_string(),
+            name: "First".to_string(),
+            base_url: "https://first.example.org".to_string(),
+            enabled: true,
+            priority: 5,
+            ..IndexerProfile::default()
+        },
+    ];
+    settings.normalize();
+
+    let ids: Vec<&str> = settings
+        .searchable_indexers()
+        .iter()
+        .map(|indexer| indexer.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["first", "slow"], "priority order, enabled only");
 }

@@ -1,28 +1,35 @@
 //! The only keychain accessor (FR-008).
 //!
-//! Passwords live in the operating-system keychain under service
-//! `rustmission` and account `server:<server-id>`. The settings document has
-//! no password field, so a password cannot reach it.
+//! Secrets live in the operating-system keychain under service `rustmission`
+//! and an account string that names what the secret belongs to: a daemon
+//! password is `server:<server-id>` and a tracker API key is
+//! `indexer:<indexer-id>`. The settings document has no field for either, so
+//! a secret cannot reach it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// Keychain access, behind a trait so tests use a fake.
 pub trait SecretStore: Send + Sync {
-    /// Read the password for a server id.
-    fn get(&self, server_id: &str) -> Option<String>;
-    /// Store or replace the password for a server id.
-    fn set(&self, server_id: &str, password: &str) -> Result<(), String>;
-    /// Delete the password for a server id.
-    fn delete(&self, server_id: &str) -> Result<(), String>;
+    /// Read the secret stored under an account string.
+    fn get(&self, account: &str) -> Option<String>;
+    /// Store or replace the secret stored under an account string.
+    fn set(&self, account: &str, secret: &str) -> Result<(), String>;
+    /// Delete the secret stored under an account string.
+    fn delete(&self, account: &str) -> Result<(), String>;
 }
 
 /// The keychain service name.
 pub const SERVICE: &str = "rustmission";
 
-/// The keychain account for a server id.
+/// The keychain account for a Transmission server id.
 pub fn account(server_id: &str) -> String {
     format!("server:{server_id}")
+}
+
+/// The keychain account for a Torznab indexer id.
+pub fn indexer_account(indexer_id: &str) -> String {
+    format!("indexer:{indexer_id}")
 }
 
 /// The real keychain-backed store.
@@ -42,22 +49,20 @@ impl KeyringStore {
 }
 
 impl SecretStore for KeyringStore {
-    fn get(&self, server_id: &str) -> Option<String> {
-        let entry = keyring::Entry::new(SERVICE, &account(server_id)).ok()?;
+    fn get(&self, account: &str) -> Option<String> {
+        let entry = keyring::Entry::new(SERVICE, account).ok()?;
         entry.get_password().ok()
     }
 
-    fn set(&self, server_id: &str, password: &str) -> Result<(), String> {
-        let entry =
-            keyring::Entry::new(SERVICE, &account(server_id)).map_err(|error| error.to_string())?;
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, account).map_err(|error| error.to_string())?;
         entry
-            .set_password(password)
+            .set_password(secret)
             .map_err(|error| error.to_string())
     }
 
-    fn delete(&self, server_id: &str) -> Result<(), String> {
-        let entry =
-            keyring::Entry::new(SERVICE, &account(server_id)).map_err(|error| error.to_string())?;
+    fn delete(&self, account: &str) -> Result<(), String> {
+        let entry = keyring::Entry::new(SERVICE, account).map_err(|error| error.to_string())?;
         match entry.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
@@ -80,26 +85,26 @@ impl MemorySecretStore {
 }
 
 impl SecretStore for MemorySecretStore {
-    fn get(&self, server_id: &str) -> Option<String> {
+    fn get(&self, account: &str) -> Option<String> {
         self.entries
             .lock()
             .ok()
-            .and_then(|guard| guard.get(server_id).cloned())
+            .and_then(|guard| guard.get(account).cloned())
     }
 
-    fn set(&self, server_id: &str, password: &str) -> Result<(), String> {
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
         self.entries
             .lock()
             .map_err(|error| error.to_string())?
-            .insert(server_id.to_string(), password.to_string());
+            .insert(account.to_string(), secret.to_string());
         Ok(())
     }
 
-    fn delete(&self, server_id: &str) -> Result<(), String> {
+    fn delete(&self, account: &str) -> Result<(), String> {
         self.entries
             .lock()
             .map_err(|error| error.to_string())?
-            .remove(server_id);
+            .remove(account);
         Ok(())
     }
 }

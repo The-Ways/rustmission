@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<caps>
+  <server version="1.0" title="Example Tracker" strapline="Example Tracker Torznab" />
+  <limits max="100" default="50" />
+  <registration available="yes" open="no" />
+  <searching>
+    <search available="yes" supportedParams="q,cat,limit,offset" />
+    <tv-search available="yes" supportedParams="q,season,ep,cat,limit,offset" />
+    <movie-search available="no" supportedParams="q,imdbid,cat,limit,offset" />
+    <audio-search available="yes" supportedParams="q,album,artist,cat,limit,offset" />
+    <book-search available="no" supportedParams="q,author,title,cat,limit,offset" />
+  </searching>
+  <categories>
+    <category id="2000" name="Movies">
+      <subcat id="2040" name="Movies/HD" />
+      <subcat id="2045" name="Movies/UHD" />
+    </category>
+    <category id="5000" name="TV">
+      <subcat id="5040" name="TV/HD" />
+    </category>
+  </categories>
+</caps>

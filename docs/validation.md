@@ -465,3 +465,70 @@ one recorded divergence from FR-090.
 
 The 2026-10-19 addendum records the window-chrome change's on-screen
 verification and its three interactive residuals.
+
+## Indexers and tracker search on 2026-10-20
+
+The M9 work (`docs/milestones.md`) adds a Torznab client. Its level of proof is
+different from the server-facing work: no Torznab tracker is reachable from the
+machine this was built on, so every tracker interaction is proven against
+hand-written fixtures and `wiremock`, and the live rows below are recorded as
+MANUAL rather than passed.
+
+Commands run on 2026-10-20 (same machine as the 2026-10-16 pass):
+
+- `cargo test --all-targets` — 265 passed, 0 failed, 6 ignored (the six
+  live-daemon tests). The new files account for 28 (`tests/torznab_map.rs`),
+  13 (`tests/torznab_client.rs`), and 4 added to `tests/settings.rs`; the
+  in-file unit tests for `src/indexer/{error,map,types,catalog,session}.rs`,
+  `src/ui/search.rs`, and `src/ui/indexers/form.rs` add the rest.
+- `cargo clippy --all-targets -- -D warnings` — clean.
+- `cargo fmt --all -- --check` — clean.
+- `scripts/measure_budgets.sh` — see below.
+
+| Check | Status | Evidence |
+| --- | --- | --- |
+| Caps parsing: title, limits, search modes, nested categories | VALIDATED | `tests/torznab_map.rs`, fixtures `caps.xml` |
+| Search parsing: both namespaces, enclosure fallback, missing `pubDate`, item without a title | VALIDATED | `tests/torznab_map.rs`, `search.xml` |
+| Error documents: code 100, “Missing parameter”, “Request limit reached” | VALIDATED | `tests/torznab_map.rs`, `error.xml` |
+| Magnet synthesis from a 40-hex and a 32-character base32 hash | VALIDATED | `tests/torznab_map.rs` |
+| Caps and search URL shape (`t=caps`, `t=tvsearch`, `cat`, `limit`, `extended`, encoded `q`) | VALIDATED | `tests/torznab_map.rs`, `tests/torznab_client.rs` |
+| 401, 403, 429, 500, refused connection and an HTML body map to their sentences | VALIDATED | `tests/torznab_client.rs` via `wiremock` |
+| No failure message ever repeats the API key | VALIDATED | `no_failure_ever_repeats_the_key` |
+| `indexers` round-trips and the saved JSON holds no key | VALIDATED | `tests/settings.rs` |
+| Normalisation: blank/unusable URL dropped, bare host gains `https://`, `api_path` slash, priority clamp, duplicate id dropped | VALIDATED | `tests/settings.rs` |
+| Keychain account `indexer:<id>` does not collide with `server:<id>` | VALIDATED | `tests/settings.rs` |
+| Only enabled indexers are searched, in priority order | VALIDATED | `tests/settings.rs` (settings) and `src/indexer/session.rs` |
+| Duplicate releases collapse to one row, priority ordering survives | VALIDATED | `src/indexer/session.rs` unit tests |
+| Test connection against a real tracker | MANUAL | no Torznab host resolves on this machine (`feed.animetosho.org`: “Could not resolve host”; `tntracker.org`: “Empty reply from server”) |
+| A live search fanning out to two trackers | MANUAL | same |
+| Adding a real release to a live daemon through the overlay | MANUAL | needs a live Transmission daemon and a reachable tracker |
+| The manager page, the form and the overlay on screen | MANUAL | needs a person at the window; no `dx` in this environment |
+| Deleting an indexer deletes its keychain entry | MANUAL | the keychain read-back needs the macOS keyring unlocked; the account arithmetic is VALIDATED, the write is not exercised here |
+
+`scripts/measure_budgets.sh` after the change:
+
+| Budget | Measured | Verdict |
+| --- | --- | --- |
+| Release binary, stripped, before the OS webview | 5,220,816 B (4.98 MiB) | PASS (limit 25 MiB) |
+| Snapshot frame, 2,000 rows | 6.842 ms median (apply 6.065 ms) | PASS (limit 16 ms) |
+| Full list response, 2,000 torrents | 2,185,443 B (2.08 MiB) | FAIL — pre-existing, see F6 |
+| Idle RSS, loaded RSS, first-frame proxies | not measured (0 B, −1 s) | BLOCKED — the launch step cannot run in this shell, see F7 |
+| Payload carries no `pieces`/`peers` keys | none | PASS |
+
+The M9 code does not touch the list payload, the poll fields, or the table's
+apply path, so these three rows are the same numbers the 2026-10-16 pass
+measured; they are re-measured here rather than assumed.
+
+Findings:
+
+- **F6 (pre-existing, not M9)**: the 2,000-torrent fixture response exceeds the
+  “prefer under 2 MB” line at 2.08 MiB. The 2026-10-16 pass recorded the same
+  number, so this is the standing payload finding, not a regression: no file
+  the M9 work edits builds that payload.
+- **F7 (environmental, not M9)**: the budget script's app-launch stage reports
+  0 B and −1 s because the release app cannot open a window from this
+  non-interactive shell; the same stage was BLOCKED on 2026-10-16 for the same
+  reason. The two frame numbers, which do not need a window, are measured.
+- **The tracker level is protocol-proven, not host-proven.** This is recorded
+  as a limit rather than a pass: `docs/DECISIONS.md` (2026-10-20) names the
+  fixtures as hand-written and lists the live checks as the user's to run.

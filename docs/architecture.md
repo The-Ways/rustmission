@@ -8,16 +8,13 @@ One OS process.
 Dioxus UI (signals, virtualized table)
         │  snapshot + commands
         ▼
-AppState  ──commands──►  TransmissionWorker (tokio)
-                              │
-                              ▼
-                         reqwest JSON-RPC
-                              │
-                              ▼
-                         Transmission daemon
+AppState  ──commands──►  TransmissionWorker (tokio)  ──►  reqwest JSON-RPC  ──►  Transmission daemon
+          ──commands──►  IndexerWorker (tokio)       ──►  reqwest Torznab    ──►  Torznab trackers
 ```
 
-`TransmissionWorker` is a tokio task started once at launch. The UI sends `Command` values over an `mpsc` channel and receives `Event` values. The worker is the only owner of the HTTP client, the CSRF session id, and the in-flight request generation.
+`TransmissionWorker` and `IndexerWorker` are tokio tasks started once at launch. The UI sends `Command` values over an `mpsc` channel and receives `Event` values, one channel pair per worker. Each worker is the only owner of its HTTP client and of its in-flight request generation; the transmission worker alone owns the CSRF session id.
+
+The two workers share one runtime (`src/runtime.rs`, two worker threads) but no state (`docs/DECISIONS.md`, 2026-10-20). They are separate because they speak different protocols and fail differently: a server that is down must not slow a tracker search, and a tracker's 20-second timeout must not hold up a list poll. Neither UI component names `reqwest`; both reach the network only through their worker's commands.
 
 Drop responses whose generation does not match the current connection. Electorrent calls this a stale connection (`cancelled`). Show nothing when that happens during a server switch.
 

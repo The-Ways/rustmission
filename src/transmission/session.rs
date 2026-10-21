@@ -6,17 +6,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
-use crate::persist::secrets::{KeyringStore, SecretStore};
+use crate::persist::secrets::{self, KeyringStore, SecretStore};
 use crate::persist::settings::{certs_dir, ServerProfile, SettingsStore, TlsSecurity};
 use crate::transmission::client::{self, RpcClient};
 use crate::transmission::error::{ErrorKind, RpcError};
@@ -53,25 +52,13 @@ const UPDATE_FAILED_TITLE: &str = "Update check failed";
 const UPDATE_CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The process-wide tokio runtime the worker runs on.
-static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+pub use crate::runtime::runtime;
 
 /// The unix millisecond of the last automatic update check in this process,
 /// or zero when none has run. The settings schema carries no persisted
 /// timestamp, so the once-a-day guard lives in the process only
 /// (docs/DECISIONS.md).
 static LAST_AUTOMATIC_UPDATE_CHECK: AtomicU64 = AtomicU64::new(0);
-
-/// The worker's runtime, created on first use.
-pub fn runtime() -> &'static Runtime {
-    RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("rustmission-worker")
-            .enable_all()
-            .build()
-            .expect("the worker runtime must start")
-    })
-}
 
 /// True when the automatic update check may run now; the attempt is recorded
 /// so a repeat within a day is refused (FR-130).
@@ -306,11 +293,11 @@ impl Worker {
         // typed password replaces the stored one; an empty field reuses it.
         let typed = password.filter(|value| !value.is_empty());
         if let Some(password) = typed.as_deref() {
-            if let Err(message) = self.secrets.set(&server.id, password) {
+            if let Err(message) = self.secrets.set(&secrets::account(&server.id), password) {
                 self.notice(NoticeKind::Warning, CONNECT_FAILED_TITLE, &message);
             }
         }
-        let password = typed.or_else(|| self.secrets.get(&server.id));
+        let password = typed.or_else(|| self.secrets.get(&secrets::account(&server.id)));
 
         let client = match RpcClient::new(&server, password.as_deref()) {
             Ok(client) => client,
@@ -444,7 +431,7 @@ impl Worker {
     /// succeed when the keychain is unavailable, so a failure here is logged
     /// and never surfaced.
     fn forget_stored_password(&mut self, server_id: &str) {
-        if let Err(error) = self.secrets.delete(server_id) {
+        if let Err(error) = self.secrets.delete(&secrets::account(server_id)) {
             tracing::warn!(
                 target: "rustmission::worker",
                 "the stored password for {server_id} could not be deleted: {error}"
@@ -1442,7 +1429,8 @@ mod tests {
     #[tokio::test]
     async fn forgetting_a_password_deletes_the_worker_keychain_entry() {
         let secrets = MemorySecretStore::default();
-        secrets.set("server-x", "hunter2").expect("set");
+        let account = secrets::account("server-x");
+        secrets.set(&account, "hunter2").expect("set");
         let mut worker = worker_with_secrets("forget", Box::new(secrets.clone()));
 
         worker
@@ -1450,7 +1438,7 @@ mod tests {
                 server_id: "server-x".to_string(),
             })
             .await;
-        assert_eq!(secrets.get("server-x"), None, "the entry is deleted");
+        assert_eq!(secrets.get(&account), None, "the entry is deleted");
     }
 
     /// A keychain whose deletion always fails, counting the attempts.
@@ -1459,15 +1447,15 @@ mod tests {
     }
 
     impl SecretStore for RefusingSecrets {
-        fn get(&self, _server_id: &str) -> Option<String> {
+        fn get(&self, _account: &str) -> Option<String> {
             None
         }
 
-        fn set(&self, _server_id: &str, _password: &str) -> Result<(), String> {
+        fn set(&self, _account: &str, _secret: &str) -> Result<(), String> {
             Err("the keychain is unavailable".to_string())
         }
 
-        fn delete(&self, _server_id: &str) -> Result<(), String> {
+        fn delete(&self, _account: &str) -> Result<(), String> {
             self.deletions.fetch_add(1, Ordering::SeqCst);
             Err("the keychain is unavailable".to_string())
         }

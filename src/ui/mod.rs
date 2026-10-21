@@ -4,8 +4,10 @@
 //! Transmission protocol type that the worker did not already map.
 
 pub mod details;
+pub mod indexers;
 pub mod menu;
 pub mod modals;
+pub mod search;
 pub mod settings;
 pub mod sidebar;
 pub mod table;

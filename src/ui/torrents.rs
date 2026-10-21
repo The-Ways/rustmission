@@ -10,6 +10,7 @@ use dioxus::prelude::*;
 
 use crate::format;
 use crate::platform;
+use crate::route::Route;
 use crate::state::{advanced_modifier, begin_add, AppState, SEARCH_DEBOUNCE};
 use crate::transmission::session::CommandSender;
 use crate::transmission::types::{Command, ConnectionState, TorrentAction};
@@ -135,6 +136,7 @@ pub fn Torrents() -> Element {
 fn ActionHeader() -> Element {
     let mut state = use_context::<AppState>();
     let commands = use_context::<CommandSender>();
+    let navigator = use_navigator();
     let mut more_open = use_signal(|| false);
     let mut labels_open = use_signal(|| false);
     let mut new_label = use_signal(String::new);
@@ -332,6 +334,20 @@ fn ActionHeader() -> Element {
                         "×"
                     }
                 }
+            }
+            button {
+                class: "btn btn--ghost",
+                title: "Search the configured trackers",
+                onclick: move |_| state.search_open.set(true),
+                "Search trackers"
+            }
+            button {
+                class: "btn btn--ghost",
+                title: "Manage trackers",
+                onclick: move |_| {
+                    navigator.push(Route::Indexers {});
+                },
+                "Indexers"
             }
             button {
                 class: "btn btn--ghost",
