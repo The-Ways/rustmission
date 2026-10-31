@@ -11,7 +11,6 @@ use dioxus::desktop::muda::accelerator::Accelerator;
 use dioxus::desktop::muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use dioxus::desktop::use_muda_event_handler;
 use dioxus::prelude::*;
-use dioxus::router::Navigator;
 
 use crate::persist::settings::Settings;
 use crate::state::{AppState, Modal};
@@ -446,12 +445,7 @@ fn modal_for(command: &MenuCommand, ids: Vec<TorrentId>) -> Option<Modal> {
 }
 
 /// Run a menu command against the application state.
-pub fn run(
-    command: MenuCommand,
-    mut state: AppState,
-    commands: &CommandSender,
-    navigator: Navigator,
-) {
+pub fn run(command: MenuCommand, mut state: AppState, commands: &CommandSender) {
     let connected = state.connection.read().is_connected();
     let ids = state.selection.read().ordered();
     let has_selection = !ids.is_empty();
@@ -499,8 +493,13 @@ pub fn run(
             });
         }
         MenuCommand::TrackerSearch => state.search_open.set(true),
+        // The menu is a sibling of `Router`, so `use_navigator()` panics on the
+        // first frame. `root_router` is the context the router stores on the
+        // virtual-dom root, and a click only happens after that mount.
         MenuCommand::Indexers => {
-            navigator.push(crate::route::Route::Indexers {});
+            if let Some(router) = dioxus::router::root_router() {
+                router.push(crate::route::Route::Indexers {});
+            }
         }
         MenuCommand::FullScreen => toggle_full_screen(),
         MenuCommand::Reload => {
@@ -615,12 +614,11 @@ fn toggle_full_screen() {
 pub fn MenuBar() -> Element {
     let state = use_context::<AppState>();
     let commands = use_context::<CommandSender>();
-    let navigator = use_navigator();
 
     use_muda_event_handler(move |event: &dioxus::desktop::muda::MenuEvent| {
         let raw = event.id().0.clone();
         if let Some(command) = command_for(&raw) {
-            run(command, state, &commands, navigator);
+            run(command, state, &commands);
         }
     });
 
@@ -636,6 +634,10 @@ pub fn MenuBar() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::IndexerCommands;
+    use crate::persist::settings::{Settings, SettingsStore};
+    use crate::route::Route;
+    use crate::state::AppState;
 
     /// The File menu's Exit is a real item, not a predefined one: it reaches
     /// `run` and quits through the tray's window close (FR-123).
@@ -651,5 +653,56 @@ mod tests {
     fn quit_ids_are_the_ones_the_menu_builds() {
         assert_eq!(id::QUIT, "file.quit");
         assert!(command_for("quit").is_none());
+    }
+
+    /// Overlays sit beside `Router`, where `use_navigator` panics. Navigating
+    /// through `root_router` from that sibling must mount and change the route.
+    #[component]
+    fn RouterSibling() -> Element {
+        use_hook(|| {
+            if let Some(router) = dioxus::router::root_router() {
+                router.push(Route::Indexers {});
+            }
+        });
+        rsx! {}
+    }
+
+    fn router_shell() -> Element {
+        // The worker checks for updates on start when this is on, and this
+        // test only cares that the shell mounts.
+        let settings = Settings {
+            automatic_updates: false,
+            ..Settings::default()
+        };
+        let path =
+            std::env::temp_dir().join(format!("rustmission-router-sibling-{}", std::process::id()));
+        let store = SettingsStore::new(path, settings.clone());
+        let state = AppState::new(settings);
+        let (commands, _events) = crate::transmission::session::start(store.clone());
+        let (indexer_commands, _indexer_events) = crate::indexer::session::start(store.clone());
+        use_context_provider(|| store);
+        use_context_provider(|| state);
+        use_context_provider(|| commands);
+        use_context_provider(|| IndexerCommands(indexer_commands));
+        rsx! {
+            Router::<Route> {}
+            RouterSibling {}
+        }
+    }
+
+    #[test]
+    fn a_router_sibling_can_navigate_with_root_router() {
+        let mut vdom = VirtualDom::new(router_shell);
+        vdom.rebuild_in_place();
+        // The push dirties the router; apply that before reading the route.
+        let _ = vdom.render_immediate_to_vec();
+        // `current()` reads history through the scope stack. `in_runtime` leaves
+        // that stack empty, so the read has to run inside the root scope.
+        let route = vdom.in_scope(ScopeId::ROOT, || {
+            dioxus::router::root_router()
+                .expect("the router is mounted")
+                .current::<Route>()
+        });
+        assert_eq!(route, Route::Indexers {});
     }
 }
