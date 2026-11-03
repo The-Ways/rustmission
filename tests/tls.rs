@@ -480,6 +480,13 @@ async fn a_tls_failure_raises_the_prompt_without_connecting() {
         .servers
         .iter()
         .all(|server| server.certificate_fingerprint.is_none()));
+
+    drop(commands);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while events.recv().await.is_some() {}
+    })
+    .await
+    .expect("the worker must stop when its command channel closes");
 }
 
 /// Wait for the certificate prompt; a successful connection in between fails

@@ -228,6 +228,21 @@ impl Worker {
         while let Some(command) = commands.recv().await {
             self.handle(command).await;
         }
+        // The interface dropped its sender. Polls keep their own client, so
+        // they have to be cancelled and joined here: a tick that outlives the
+        // server it was aimed at will connect to whoever binds that port next.
+        self.shutdown().await;
+    }
+
+    /// Stop the background polls and wait until their requests are cancelled.
+    ///
+    /// The join yields instead of blocking a worker thread on the handle. This
+    /// runtime has two threads, and a poll task can only observe its abort
+    /// while one of them is free.
+    async fn shutdown(&mut self) {
+        join_aborted(self.poll_task.take()).await;
+        join_aborted(self.details_task.take()).await;
+        self.session = None;
     }
 
     async fn handle(&mut self, command: Command) {
@@ -908,6 +923,28 @@ impl Worker {
     /// True when an event carrying this generation still belongs to the live session.
     fn is_current(&self, generation: u64) -> bool {
         generation == self.generation.load(Ordering::SeqCst)
+    }
+}
+
+/// Abort a task and wait until it has stopped, giving the runtime a chance to
+/// poll the cancellation.
+async fn join_aborted(handle: Option<JoinHandle<()>>) {
+    let Some(handle) = handle else {
+        return;
+    };
+    handle.abort();
+    while !handle.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let _ = handle.await;
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // `run` already joins these. This covers the task being cancelled
+        // before that, where the polls would otherwise keep the runtime busy.
+        self.stop_polling();
+        self.stop_details();
     }
 }
 

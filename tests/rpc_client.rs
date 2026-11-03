@@ -976,8 +976,6 @@ async fn both_routine_list_polls_ask_only_for_the_slim_fields() {
     .await
     .expect("the recently-active poll must be sent");
 
-    assert!(commands.send(Command::Disconnect));
-
     assert!(bodies.len() >= 2, "both polls are on the wire");
     let expected = json!(SLIM_FIELDS);
     let mut saw_recently_active = false;
@@ -1009,6 +1007,7 @@ async fn both_routine_list_polls_ask_only_for_the_slim_fields() {
         saw_recently_active,
         "the recently-active poll must have been observed"
     );
+    finish_worker(commands, events).await;
 }
 
 /// The automatic poll path (T037, FR-021, FR-022; contract §4 rows 1-2): the
@@ -1071,8 +1070,6 @@ async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_del
     .await
     .expect("the automatic recently-active poll must be sent");
 
-    assert!(commands.send(Command::Disconnect));
-
     let expected = json!(SLIM_FIELDS);
     let mut full_polls = 0;
     let mut recent_polls = 0;
@@ -1104,6 +1101,7 @@ async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_del
     }
     assert!(full_polls >= 1, "the full connect body is on the wire");
     assert!(recent_polls >= 1, "the recently-active body is on the wire");
+    finish_worker(commands, events).await;
 }
 
 /// A `torrent-get` body that asks only for `files`.
@@ -1257,7 +1255,7 @@ async fn file_counts_are_requested_once_per_reconcile_for_the_visible_rows() {
     let bodies = wait_for_files_requests(&server, 3).await;
     assert_eq!(bodies[2]["arguments"]["ids"], json!([ids[0]]));
 
-    assert!(commands.send(Command::Disconnect));
+    finish_worker(commands, events).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1299,6 +1297,65 @@ async fn live_worker(server: &MockServer, name: &str) -> (CommandSender, EventSt
         .await
         .expect("the full poll after connect must arrive");
     (commands, events)
+}
+
+/// Drop the command sender and wait until the worker has cancelled its polls.
+///
+/// The mock server must still be alive for this wait. Dropping it first frees
+/// the port while a poll tick is in flight, and the next test that binds the
+/// port counts that stray request as its own.
+async fn finish_worker(commands: CommandSender, mut events: EventStream) {
+    drop(commands);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while events.recv().await.is_some() {}
+    })
+    .await
+    .expect("the worker must stop when its command channel closes");
+}
+
+/// A worker whose interface is gone must not keep polling. The interval here
+/// is short enough that a poll left running would land another request before
+/// the sleep ends.
+#[tokio::test]
+async fn stopping_the_worker_stops_the_poll() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&server)
+        .await;
+
+    let settings = Settings {
+        refresh_rate_ms: 50,
+        automatic_updates: false,
+        ..Settings::default()
+    };
+    let store = SettingsStore::new(
+        std::env::temp_dir().join(format!(
+            "rustmission-stop-poll-{}.json",
+            server.address().port()
+        )),
+        settings,
+    );
+    let (commands, mut events) = session::start(store);
+    assert!(commands.send(Command::Connect {
+        server: profile_for(&server),
+        password: None,
+    }));
+    tokio::time::timeout(Duration::from_secs(10), next_list_snapshot(&mut events))
+        .await
+        .expect("the connect poll must arrive");
+
+    finish_worker(commands, events).await;
+    // A request already on the wire can still be recorded after the task is
+    // cancelled. Let that settle, then prove nothing new is sent.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let settled = server.received_requests().await.expect("requests").len();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let after = server.received_requests().await.expect("requests").len();
+    assert_eq!(
+        settled, after,
+        "a stopped worker must not send another request"
+    );
 }
 
 /// The next add outcome, skipping connection and notice events.
@@ -1383,6 +1440,7 @@ async fn a_url_the_daemon_cannot_fetch_is_downloaded_and_retried_as_metainfo() {
         ))
     );
     assert_eq!(adds[1]["arguments"]["paused"], json!(false));
+    finish_worker(commands, events).await;
 }
 
 #[tokio::test]
@@ -1432,6 +1490,7 @@ async fn a_url_that_serves_a_web_page_is_reported_and_never_retried() {
         1,
         "a web page is never retried as metainfo"
     );
+    finish_worker(commands, events).await;
 }
 
 #[tokio::test]
@@ -1483,6 +1542,7 @@ async fn a_duplicate_add_names_the_torrent_and_is_not_a_failure() {
         0,
         "a duplicate never triggers a follow-up"
     );
+    finish_worker(commands, events).await;
 }
 
 #[tokio::test]
@@ -1527,6 +1587,7 @@ async fn a_refused_add_surfaces_the_daemons_own_result_string() {
         body, refusal_message,
         "the daemon's own words reach the notice"
     );
+    finish_worker(commands, events).await;
 }
 
 /// An add with no live server is parked in `pending_magnet` (FR-126) *and* made
