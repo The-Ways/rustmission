@@ -235,10 +235,6 @@ impl Worker {
     }
 
     /// Stop the background polls and wait until their requests are cancelled.
-    ///
-    /// The join yields instead of blocking a worker thread on the handle. This
-    /// runtime has two threads, and a poll task can only observe its abort
-    /// while one of them is free.
     async fn shutdown(&mut self) {
         join_aborted(self.poll_task.take()).await;
         join_aborted(self.details_task.take()).await;
@@ -926,16 +922,16 @@ impl Worker {
     }
 }
 
-/// Abort a task and wait until it has stopped, giving the runtime a chance to
-/// poll the cancellation.
+/// Abort a task and wait until it has stopped.
+///
+/// Awaiting the handle parks this task, which frees a worker thread to poll
+/// the cancellation. This runtime has two threads; blocking on the handle
+/// (`block_on` or a non-async join) would stall one of them.
 async fn join_aborted(handle: Option<JoinHandle<()>>) {
     let Some(handle) = handle else {
         return;
     };
     handle.abort();
-    while !handle.is_finished() {
-        tokio::task::yield_now().await;
-    }
     let _ = handle.await;
 }
 

@@ -925,7 +925,7 @@ async fn both_routine_list_polls_ask_only_for_the_slim_fields() {
             "rustmission-slim-poll-{}.json",
             server.address().port()
         )),
-        Settings::default(),
+        worker_settings(),
     );
     let (commands, mut events) = session::start(store);
     assert!(
@@ -1026,7 +1026,7 @@ async fn the_automatic_polls_are_an_immediate_full_poll_then_recently_active_del
     // store holds (`Duration::from_millis(refresh_rate_ms.max(1))`).
     let settings = Settings {
         refresh_rate_ms: 250,
-        ..Settings::default()
+        ..worker_settings()
     };
     let store = SettingsStore::new(
         std::env::temp_dir().join(format!(
@@ -1275,6 +1275,18 @@ fn session_reply() -> serde_json::Value {
     reply
 }
 
+/// Settings for a worker under test.
+///
+/// The automatic release check stays off. That task holds an event sender for
+/// the whole feed request, whose timeout is longer than `finish_worker`'s wait,
+/// so a slow feed would fail the test after the polls had already stopped.
+fn worker_settings() -> Settings {
+    Settings {
+        automatic_updates: false,
+        ..Settings::default()
+    }
+}
+
 /// Connect a worker and wait for the initial full list snapshot, so the session
 /// is live before a command that needs one.
 async fn live_worker(server: &MockServer, name: &str) -> (CommandSender, EventStream) {
@@ -1283,7 +1295,7 @@ async fn live_worker(server: &MockServer, name: &str) -> (CommandSender, EventSt
             "rustmission-add-{name}-{}.json",
             server.address().port()
         )),
-        Settings::default(),
+        worker_settings(),
     );
     let (commands, mut events) = session::start(store);
     assert!(
@@ -1326,8 +1338,7 @@ async fn stopping_the_worker_stops_the_poll() {
 
     let settings = Settings {
         refresh_rate_ms: 50,
-        automatic_updates: false,
-        ..Settings::default()
+        ..worker_settings()
     };
     let store = SettingsStore::new(
         std::env::temp_dir().join(format!(
@@ -1602,7 +1613,7 @@ fn an_add_with_no_connection_is_queued_visibly() {
         let mut state = rustmission::state::AppState::new(Settings::default());
         let store = SettingsStore::new(
             std::env::temp_dir().join("rustmission-add-disconnected.json"),
-            Settings::default(),
+            worker_settings(),
         );
         let (commands, _events) = session::start(store);
         rustmission::state::begin_add(
