@@ -27,7 +27,6 @@ use crate::transmission::types::TorrentSource;
 pub fn SearchOverlay() -> Element {
     let mut state = use_context::<AppState>();
     let indexer_commands = use_context::<IndexerCommands>();
-    let navigator = use_navigator();
 
     // The tracker list may have changed while the overlay was closed, so the
     // manager state is refreshed the first time it opens.
@@ -136,7 +135,12 @@ pub fn SearchOverlay() -> Element {
                             class: "btn btn--primary",
                             onclick: move |_| {
                                 state.search_open.set(false);
-                                navigator.push(Route::Indexers {});
+                                // This overlay is a sibling of `Router`. `use_navigator`
+                                // panics unless it is called from a descendant, which
+                                // aborts the process the moment search opens.
+                                if let Some(router) = dioxus::router::root_router() {
+                                    router.push(Route::Indexers {});
+                                }
                             },
                             "Open indexer manager"
                         }
