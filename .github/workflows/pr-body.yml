@@ -1,0 +1,61 @@
+name: PR body
+
+# The shared pull request template only pre-fills the GitHub web form. A PR
+# opened with `gh pr create --body ...`, through the REST API, or by an agent
+# that writes its own body gets none of it - which is exactly how the Why, the
+# What changed and an honest proof checklist go missing. This job is what turns
+# the template into something that is checked rather than merely suggested.
+#
+# `edited` is in the trigger list on purpose: a PR opened in a hurry is red
+# until the body is filled in, and the check must clear without a push.
+#
+# Runs on ubuntu-latest: it needs nothing beyond python3 and pytest, and it
+# executes no repository code (no Cargo, no webkit toolchain).
+#
+# This job is a status check, not a merge gate by itself - requiring it is a
+# branch-protection setting on the repository, not something a workflow file can
+# declare.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-body:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The checker ships with its own test suite, and the suite runs here.
+      # A checker that silently stops matching would otherwise turn this check
+      # into a green no-op - the one failure mode an enforcement check cannot
+      # be allowed to have, because it would report every body as fine.
+      #
+      # pytest is not on the runner image, so it is installed explicitly.
+      - name: Install pytest
+        run: python3 -m pip install --quiet "pytest>=8,<9"
+
+      # `-p no:cacheprovider` keeps the job from writing a .pytest_cache into
+      # the checkout, and `-o addopts=` drops the repository pytest.ini options:
+      # this checker is not application code, so coverage flags and marker
+      # selection in a repo-level addopts have nothing to measure here and would
+      # only demand plugins the job has no reason to install.
+      - name: Test the checker
+        run: >
+          python3 -m pytest scripts/tests/test_check_pr_body.py -q
+          -p no:cacheprovider -o addopts=
+
+      # Written through the environment, never interpolated into the script:
+      # a PR body is attacker-controlled text and `run: echo "${{ ... }}"`
+      # would execute a `$(...)` inside it.
+      - name: Write the pull request body to a file
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s' "$PR_BODY" > pr-body.md
+
+      - name: Check the body against the shared template
+        run: python3 scripts/check_pr_body.py --body pr-body.md

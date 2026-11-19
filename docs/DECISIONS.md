@@ -1515,3 +1515,20 @@ passed, failed and ignored counts across every binary and names how many
 binaries contributed. This changes nothing about pass/fail, only the honesty of
 the evidence a reader sees first.
 
+
+## 2026-11-19 - The pull request body is checked, not merely templated (.github/workflows/pr-body.yml)
+
+`.github/pull_request_template.md` only pre-fills the GitHub web form, so a PR
+opened by an agent with `gh pr create --body ...` arrives with none of it. The
+repository now adopts the workspace-wide PR body rule from
+Caravan-HK/Scannow-Android: the shared template (Why, What changed, Validation
+and proof, plus the four proof items), a stdlib-only checker
+(`scripts/check_pr_body.py`), its pytest suite, and a `pr-body` workflow that
+runs the suite, writes the body to a file through the environment and checks
+it. The repo-specific sections (Gate evidence, Documentation, Architecture,
+Notes for the reviewer) live below the shared ones, which the template's header
+comment explicitly invites.
+
+Only the shared section wording is fixed. The check is advisory until branch
+protection requires the `pr-body` status; that is a repository setting and is
+not declared here.
