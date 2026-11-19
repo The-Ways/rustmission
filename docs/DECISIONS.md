@@ -1418,8 +1418,8 @@ the first `#[cfg(test)]`), assigns each file to one of six layers, and enforces
 three gates in one suite: G4 (no `#[allow` anywhere under `src/`, every
 `#[expect]` carries a reason), G5 (permission-slip phrases, a comment-count
 ratchet, no slash-star blocks, every `#[ignore]` carries a reason) and G6 (hard
-never-edges plus an observed-edge allowlist of thirty entries, each with a
-one-line reason).
+never-edges plus an observed-edge allowlist of twenty-nine entries, each with
+a one-line reason).
 
 Turning it on found two pre-existing leaks, both fixed rather than allowlisted:
 

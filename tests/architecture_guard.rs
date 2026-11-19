@@ -10,7 +10,7 @@
 //!
 //! * Every scan is **production-only**: each file is truncated at its first
 //!   `#[cfg(test)]` line, the same rule the §2 baseline used. A test-only
-//!   import (`src/ui/table.rs:920` inside `#[cfg(test)]` at `:915`) can
+//!   import (`src/ui/table.rs:923` inside `#[cfg(test)]` at `:918`) can
 //!   therefore never trip a layer rule.
 //! * Comments and string bodies are masked before paths are read, so a doc
 //!   comment or an error string that *names* `reqwest` is not an import.
@@ -431,8 +431,8 @@ pub const ALLOWED_EDGES: &[AllowedEdge] = &[
 
 /// Ratchet: the measured number of production `//` comments. Lower it when a
 /// comment is removed; raising it needs a `docs/DECISIONS.md` entry.
-/// Measured 355 on 2026-11-19; budget 359 per PLAN.md §4 WP2.2, so the four
-/// lines of headroom are deliberate rather than drift.
+/// Measured 366 on 2026-11-19 against the tree merged with main's 131404c;
+/// the ratchet sits at the measurement, so the only way it moves is down.
 pub const MAX_PRODUCTION_COMMENTS: usize = 366;
 
 /// The scanner must see at least this many comments, so a broken mask cannot

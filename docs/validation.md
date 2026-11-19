@@ -558,8 +558,9 @@ view (`R-VIEW-NET`), a `TODO` production comment (`R-COMMENT-SLIP`), an
 `#[allow(...)]` (`R-ALLOW`) and a test name that does not exist in a VALIDATED
 row (G8). Every injected edit was reverted and its sha256 matched the recorded
 pre-injection value before the next drill ran. This pass added, changed and
-weakened no VALIDATED row, claim, threshold or test. Two limits are recorded
-rather than passed over: the report's test summary quotes only the last
-`test result:` line, so its "5 passed" headline under-reports the 347 test lines
-the same log holds, and the G5 phrase ban reads production `//` comments only,
-so a permission-slip phrase in a `///` or `//!` doc comment passes by design.
+weakened no VALIDATED row, claim, threshold or test. Two limits seen at the time have since been closed rather than left as
+excuses: the report now sums the passed/failed/ignored counts across every
+`test result:` line in the log instead of quoting the last one (see the
+DECISIONS entry "The gate report aggregates every test binary, not the last
+one"), and the G5 phrase scan reads every masked comment, doc comments
+included - only the comment-count ratchet excludes `///` and `//!` lines.

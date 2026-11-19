@@ -205,9 +205,9 @@ All three gate groups are executable in `tests/architecture_guard.rs`;
   one; `a_permission_slip_comment_is_flagged` is the phrase checker's self-test.
   A production comment is a `//` line whose text does not start with `!`, `/`,
   `reason:` or `SAFETY:`; doc comments are free. The ratchet is
-  `MAX_PRODUCTION_COMMENTS = 359`, and the measured count is 355 (2026-11-19),
-  so the four lines of headroom are deliberate. Lowering the constant is always
-  allowed; raising it needs a `docs/DECISIONS.md` entry. The rejected phrases
+  `MAX_PRODUCTION_COMMENTS = 366`, and the measured count is 366 (2026-11-19),
+  so the ratchet sits at the measurement rather than above it. Lowering the
+  constant is always allowed; raising it needs a `docs/DECISIONS.md` entry. The rejected phrases
   (`SLIP_PHRASES`, matched case-insensitively at an identifier boundary) are:
   `for now`, `temporar`, `workaround`, `hack`, `should be fine`, `in practice`, `todo`, `fixme`, `xxx`, `probably`, `hopefully`, `at some point`.
 - **G6** (layer never-edges, the edge allowlist and its staleness check) is

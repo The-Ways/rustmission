@@ -130,7 +130,8 @@ else:
     print(f"{passed} passed; {failed} failed; {ignored} ignored across {binaries}")
 PY
 )"
-TEST_LINES="$(grep -cE '^test .* \.\.\. (ok|FAILED|ignored)' "$TEST_LOG" 2>/dev/null || echo 0)"
+TEST_LINES="$(grep -cE '^test .* \.\.\. (ok|FAILED|ignored)' "$TEST_LOG" 2>/dev/null || true)"
+TEST_LINES="${TEST_LINES:-0}"
 IGNORED_LIST="$(grep -hE '^test .* \.\.\. ignored' "$TEST_LOG" 2>/dev/null || true)"
 
 if [ "$FAST" = "0" ]; then
