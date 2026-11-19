@@ -138,6 +138,34 @@ registration. A genuinely new rule needs a new id in `PLAN.md` §6 and
 them is itself a gate failure. If a rule turns out to be wrong, change the rule
 and record why in `docs/DECISIONS.md`; never silence it.
 
+## Work intake
+
+Every significant change starts as an item on the
+[Rustmission project](https://github.com/orgs/The-Ways/projects/1) before any
+code is written: a feature, a bug fix, a refactor, a new gate, or a docs change
+that alters a rule. Polish that cannot break anything — a typo, one comment, a
+reworded sentence — does not need one.
+
+1. Look for the item first (`gh project item-list 1 --owner The-Ways`) so two
+   tasks do not become two cards.
+2. When it is missing, create it, set `Status` to `In Progress`, and link the
+   pull request to it once the PR exists.
+3. Move it to `Done` when the pull request merges. A card that stays open after
+   its change lands is a false claim about the repository.
+
+```bash
+gh project item-list 1 --owner The-Ways --limit 100 --format json
+gh project item-create 1 --owner The-Ways --title "..." --body "..."   # draft issue
+gh project item-add 1 --owner The-Ways --url <pull-request-or-issue-url>
+gh project item-edit --id <item-id> --project-id PVT_kwDOEFVzoc4BsX8b \
+  --field-id PVTSSF_lADOEFVzoc4BsX8bzhqmY04 --single-select-option-id 47fc9ee4
+```
+
+The ids above are the project's: `Status` options are `Todo` `f75ad846`,
+`In Progress` `47fc9ee4`, `Done` `98236657`. Every `gh project` call needs a
+project token scope: `read:project` to list, `project` to create or edit
+(`gh auth refresh -s project` grants the write scope).
+
 ## Pull requests
 
 Every pull request body must carry the shared template: the `Why`, `What
@@ -150,7 +178,7 @@ one-line body is red until it is filled in, without needing a further push.
 To check a body locally before opening the PR:
 
 ```bash
-python3 scripts/check_pr_body.py --body-file-your-body.md   # or --body-text "..." / --body-stdin
+python3 scripts/check_pr_body.py --body my-body.md   # or --body-text "..." / --body-stdin
 python3 -m pytest scripts/tests/test_check_pr_body.py -q    # the checker's own tests
 ```
 

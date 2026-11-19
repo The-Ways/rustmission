@@ -1543,3 +1543,17 @@ the merged measurement - 366 - rather than to a number that only holds on the
 branch base: a gate that fails on a green main is a gate that lies about the
 repository. It still can only move down from here, and the guard's own
 measurement is what pins it.
+
+## 2026-11-20 - Work starts as a project item, not as a diff (AGENTS.md)
+
+The gates make a change prove itself once it exists; nothing yet made a change
+prove it was wanted, or leave a trace after the branch is deleted. Every
+significant change now begins as a card on the Rustmission project
+(https://github.com/orgs/The-Ways/projects/1), moves to `In Progress` before the
+first commit, links its pull request, and moves to `Done` when that pull request
+merges. Polish that cannot break anything - a typo, one comment, a reworded
+sentence - is exempt, because a board that demands a card for every keystroke
+stops being read. This is deliberately not a gate: the project lives on GitHub,
+and a gate that needs network access cannot run in this offline checkout. The
+rule is therefore written where agents read it (AGENTS.md) with the exact `gh`
+commands and the project's ids, so it can be followed without a search.
