@@ -1532,3 +1532,14 @@ comment explicitly invites.
 Only the shared section wording is fixed. The check is advisory until branch
 protection requires the `pr-body` status; that is a repository setting and is
 not declared here.
+
+## 2026-11-19 - The comment ratchet follows the merged main, not the branch base (tests/architecture_guard.rs)
+
+The ratchet was measured on top of 78dbc39 and set at 359 with 355 measured.
+While this branch was in review, main advanced to 131404c (PR #11) and added 11
+production comments of its own (`src/transmission/session.rs` and the new
+navigation code), so the same tree merged measures 366. The ratchet is set to
+the merged measurement - 366 - rather than to a number that only holds on the
+branch base: a gate that fails on a green main is a gate that lies about the
+repository. It still can only move down from here, and the guard's own
+measurement is what pins it.

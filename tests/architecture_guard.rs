@@ -433,7 +433,7 @@ pub const ALLOWED_EDGES: &[AllowedEdge] = &[
 /// comment is removed; raising it needs a `docs/DECISIONS.md` entry.
 /// Measured 355 on 2026-11-19; budget 359 per PLAN.md §4 WP2.2, so the four
 /// lines of headroom are deliberate rather than drift.
-pub const MAX_PRODUCTION_COMMENTS: usize = 359;
+pub const MAX_PRODUCTION_COMMENTS: usize = 366;
 
 /// The scanner must see at least this many comments, so a broken mask cannot
 /// pass the phrase gate vacuously.
