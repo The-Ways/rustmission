@@ -1041,7 +1041,7 @@ pub fn add_notice(outcome: &AddOutcome) -> Option<(NoticeKind, &'static str, Str
         AddOutcome::MissingId => Some((
             NoticeKind::Error,
             ADD_FAILED_TITLE,
-            crate::transmission::map::MISSING_TORRENT_ID.to_string(),
+            crate::transmission::types::MISSING_TORRENT_ID.to_string(),
         )),
         AddOutcome::NotATorrent => Some((
             NoticeKind::Warning,

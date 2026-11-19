@@ -64,6 +64,173 @@ struct AppState {
 
 Selection survives a poll when the hash is still present. Drop selection for hashes that disappeared.
 
+## Layer matrix
+
+The source of truth is `tests/architecture_guard.rs` (`LAYERS`, `ALLOWED_EDGES`,
+`RULES`, `MAX_PRODUCTION_COMMENTS`). This section transcribes those constants; if
+the two ever disagree, the test file wins and this section is corrected to match it.
+
+The shipping tree is partitioned into six layers: the five product layers and the
+process wrapper that starts them. Every top-level module under `src/` must be
+classified in `LAYERS`; an unclassified module fails `R-LAYER-UNKNOWN`, and a layer
+that owns no file fails too, so a typo cannot make a rule pass vacuously.
+
+| layer | modules | responsibility |
+| --- | --- | --- |
+| view | `ui`, `state`, `app`, `route` | renders and routes; owns no socket, no disk handle and no subprocess |
+| pure | `format`, `domain` | deterministic data work: parsing, metainfo, file trees, formatting |
+| transport | `transmission`, `indexer` | the only network layer: RPC, HTTP indexers, poll cadence |
+| disk | `persist` | the only disk layer: settings, secrets, certificates, log paths |
+| os | `platform` | the only OS layer: dialogs, clipboard, tray, subprocesses, notifications |
+| wrapper | `main`, `lib`, `runtime` | the process wrapper: entry point, module wiring, shared async runtime |
+
+Crate ownership is part of the same constants. `reqwest` may be named by the
+transport layer alone (`NETWORK_CRATES`). The platform crates `rfd`, `arboard`,
+`notify_rust`, `single_instance`, `auto_launch` and `open` may be named by the os
+layer and by the process wrapper (`PLATFORM_CRATES`; `src/main.rs` is the process
+wrapper). `keyring` and `directories` belong to the disk layer (`DISK_CRATES`).
+The pure layer additionally refuses `reqwest`, `tokio`, `dioxus`, `keyring` and
+`directories` (`PURE_FORBIDDEN_CRATES`) and the `std` modules `fs`, `env`,
+`process`, `net`, `io` and `thread` (`PURE_FORBIDDEN_STD`); `std::sync`,
+`std::collections`, `bendy`, `sha1`, `base64` and `serde` remain legal there.
+Only the os layer may spawn a subprocess (`std::process::Command`,
+`R-SUBPROCESS-OS`); the process wrapper is not exempt from that rule.
+
+### Sanctioned cross-layer edges
+
+The allowlist is default-closed: a cross-layer reference that no hard never-edge
+already forbids still fails `R-EDGE-UNLISTED` until a human adds an `AllowedEdge`
+with a `from`, a `to` and a one-line `why`. The reverse check,
+`every_sanctioned_edge_is_still_observed`, fails an entry that no longer matches a
+real production edge, so the allowlist cannot rot. A new entry also needs a
+`docs/DECISIONS.md` record. The test file is authoritative; this table is a
+transcription of it.
+
+| from layer | to layer | target | why |
+| --- | --- | --- | --- |
+| view | pure | `domain::magnet` | the add dialog parses a magnet link with the pure parser |
+| view | pure | `domain::metainfo` | the add dialog renders the metainfo view model |
+| view | pure | `domain::tree` | the Files tab renders the pure file tree |
+| view | pure | `format` | dates, sizes and speeds are formatted by the pure formatter |
+| view | transport | `indexer::catalog` | the add-indexer form lists the built-in presets |
+| view | transport | `indexer::session` | the indexer tab sends commands and subscribes to events |
+| view | transport | `indexer::types` | indexer view models and commands |
+| view | disk | `persist::settings` | the settings store is the sanctioned disk API |
+| view | os | `platform` | the OS wrapper layer: dialogs, clipboard, tray, notifications |
+| view | transport | `transmission::session` | the UI sends commands and subscribes to events |
+| view | transport | `transmission::types` | view models only |
+| transport | pure | `domain::metainfo` | transport maps RPC documents onto the pure metainfo view |
+| transport | pure | `format` | transport formats dates and reads SpeedUnit from the pure formatter |
+| transport | disk | `persist::secrets` | the worker loads the profile secret from the keyring store |
+| transport | disk | `persist::settings` | the worker reads profiles, certificate directories and settings |
+| transport | os | `platform::notify` | the worker raises the completion notification through the OS wrapper |
+| transport | wrapper | `runtime` | the workers spawn on the shared runtime and initialise the crypto provider once |
+| disk | pure | `format` | settings persist the speed unit and the row sizes owned by the pure formatter |
+| os | pure | `domain::magnet` | the platform layer parses a magnet with the pure parser before handing it over |
+| os | pure | `domain::metainfo` | the clipboard and torrent hand-off encode metainfo with the pure codec |
+| os | disk | `persist::settings` | the OS layer mirrors the persisted startup setting |
+| os | transport | `transmission::types` | TorrentSource is a plain data carrier the OS marshaller must build |
+| wrapper | view | `app` | the process wrapper starts the app |
+| wrapper | transport | `indexer::session` | the wrapper starts the indexer worker |
+| wrapper | disk | `persist::log_dir` | the wrapper owns the log file location |
+| wrapper | disk | `persist::settings` | the wrapper loads settings and certificates before any UI exists |
+| wrapper | os | `platform` | the wrapper parses startup arguments and magnet hand-offs through the OS layer |
+| wrapper | transport | `transmission::session` | the wrapper starts the transmission worker |
+| wrapper | view | `ui::menu` | the wrapper builds the native menu from settings before any window exists |
+
+One entry is newer than PLAN §4 WP2.3: `disk -> format`, because the settings
+document persists the speed unit and the row sizes that the pure formatter owns.
+It arrived with the two fixes that made the guard green: `SpeedUnit` moved into
+`src/format.rs` with a public re-export from the settings module, and
+`MISSING_TORRENT_ID` moved into `crate::transmission::types`.
+
+### Hard never-edges: no allowlist escape
+
+`ALLOWED_EDGES` cannot suppress these rules; the checks that emit them run before
+the allowlist and every hit is fatal on its own.
+
+- `R-VIEW-NET` — the view may not name `reqwest`, `tokio::sync`, `keyring`,
+  `directories`, a platform crate, `std::process::Command`,
+  `crate::transmission::map`, `crate::transmission::client`,
+  `crate::transmission::fetch` or `crate::persist::secrets`.
+- `R-NET-TRANSPORT` — only the transport layer names `reqwest`; every other layer
+  that names it fails.
+- `R-PLATFORM-OS` — only the os layer (and the process wrapper) names a platform
+  crate; every other layer that names one fails.
+- `R-SUBPROCESS-OS` — only the os layer spawns `std::process::Command`; the process
+  wrapper is not exempt.
+- `R-DISK-UP` — the disk layer may not name the transport, view or os layers.
+- `R-TRANSPORT-VIEW` — the transport layer may not name the view layer.
+- `R-PURE-LEAK` — the pure layer names nothing outside `crate::domain` and
+  `crate::format`, and names no impure extern crate or `std` module.
+
+### The rule catalogue
+
+Every rule id the guard can emit is in `RULES`, and the guard refuses to report an
+undocumented id, so a new check cannot exist without a catalogue entry. A failure
+names the rule id and the `file:line` of the offending reference.
+
+| rule id | gate | what it forbids | sanctioned fix |
+| --- | --- | --- | --- |
+| `R-ALLOW` | G4 | no `#[allow(...)]` anywhere under src/ | fix the lint, or use `#[expect(lint, reason = "...")]` so the suppression is re-checked |
+| `R-EXPECT-REASON` | G4 | every `#[expect(...)]` under src/ carries a non-empty `reason = "..."` | add `reason = "why the lint is wrong here"` to the attribute |
+| `R-COMMENT-SLIP` | G5 | production comments contain no permission-slip phrase (for now, temporarily, workaround, hack, should be fine, in practice, TODO, FIXME, XXX, probably, hopefully, at some point) | say what the code does and why it stops there; a permission slip is not a reason |
+| `R-COMMENT-BUDGET` | G5 | the number of production `//` comments stays at or below MAX_PRODUCTION_COMMENTS | delete or merge a comment; lowering the ratchet is always allowed, raising it needs a docs/DECISIONS.md entry |
+| `R-COMMENT-BLOCK` | G5 | production comments are `//` lines, never slash-star blocks, so the phrase scan can see all of them | rewrite the block comment as `//` lines |
+| `R-IGNORE-REASON` | G5 | every `#[ignore]` under src/ or tests/ carries a non-empty `= "..."` reason | add `#[ignore = "what has to be true before this runs"]` |
+| `R-VIEW-NET` | G6 | the view may not name reqwest, tokio::sync, keyring, directories, a platform crate, std::process::Command, crate::transmission::{map, client, fetch} or crate::persist::secrets | use crate::transmission::types for view models, crate::transmission::session::CommandSender for commands, and the wrappers in crate::platform for the OS |
+| `R-NET-TRANSPORT` | G6 | only the transport layer names reqwest | move the HTTP call into crate::transmission or crate::indexer |
+| `R-PLATFORM-OS` | G6 | only the os layer (and the process wrapper) names a platform crate | call the wrapper in crate::platform instead of the platform crate directly |
+| `R-SUBPROCESS-OS` | G6 | only the os layer spawns subprocesses (std::process::Command) | put the spawn behind the crate::platform modules |
+| `R-DISK-UP` | G6 | the disk layer may not name the transport, view or os layers | take the value as a parameter, or publish it through crate::persist::settings |
+| `R-TRANSPORT-VIEW` | G6 | the transport layer may not name the view layer | publish an event through crate::transmission::session and let the view subscribe |
+| `R-PURE-LEAK` | G6 | the pure layer names nothing outside crate::domain and crate::format | move the shared type into crate::domain, or invert the dependency |
+| `R-EDGE-UNLISTED` | G6 | a cross-layer edge must be listed in ALLOWED_EDGES with a justification | remove the edge, or add an AllowedEdge with a one-line why and a docs/DECISIONS.md entry |
+| `R-LAYER-UNKNOWN` | G6 | every top-level src/ module is classified in LAYERS | add the module to LAYERS with its layer and responsibility |
+
+### Gates G4, G5 and G6, and where each is enforced
+
+All three gate groups are executable in `tests/architecture_guard.rs`;
+`docs/gates.md` carries the catalogue and PLAN.md §6 defines the ids.
+
+- **G4** (no `#[allow(...)]` under `src/`; every `#[expect(...)]` carries a
+  non-empty `reason`) is enforced by `no_allow_attributes_in_src` and
+  `every_expect_carries_a_reason`, with the negative self-test
+  `an_allow_attribute_is_flagged`.
+- **G5** (comment phrases, the comment-count ratchet, slash-star block comments
+  and `#[ignore]` reasons) is enforced by `permission_slip_phrases_are_absent`,
+  `production_comment_count_stays_within_ratchet` and `ignored_tests_carry_a_reason`.
+  `guard_can_see_every_comment` in `tests/scope_guard.rs` fails if a slash-star
+  block comment ever appears in `src/` or `tests/`, so the phrase scan cannot miss
+  one; `a_permission_slip_comment_is_flagged` is the phrase checker's self-test.
+  A production comment is a `//` line whose text does not start with `!`, `/`,
+  `reason:` or `SAFETY:`; doc comments are free. The ratchet is
+  `MAX_PRODUCTION_COMMENTS = 359`, and the measured count is 355 (2026-11-19),
+  so the four lines of headroom are deliberate. Lowering the constant is always
+  allowed; raising it needs a `docs/DECISIONS.md` entry. The rejected phrases
+  (`SLIP_PHRASES`, matched case-insensitively at an identifier boundary) are:
+  `for now`, `temporar`, `workaround`, `hack`, `should be fine`, `in practice`, `todo`, `fixme`, `xxx`, `probably`, `hopefully`, `at some point`.
+- **G6** (layer never-edges, the edge allowlist and its staleness check) is
+  enforced by `the_guard_sees_the_real_tree`, `layer_never_edges_hold`,
+  `only_sanctioned_cross_layer_edges_exist` and
+  `every_sanctioned_edge_is_still_observed`, with the negative self-tests
+  `a_network_import_in_the_view_is_flagged`, `an_unlisted_edge_is_flagged` and
+  `the_rules_flag_the_pure_leak_and_the_view_map_shape`.
+
+### How to change the architecture
+
+1. Make the change. A cross-layer reference fails `R-EDGE-UNLISTED` with its
+   `file:line`; a hard never-edge fails with its own rule id.
+2. Prefer inverting the dependency or moving the shared type:
+   `crate::transmission::types` for shared shapes,
+   `crate::transmission::session::CommandSender` for view-to-worker commands,
+   and `crate::platform` for OS effects.
+3. If the edge is genuinely needed and is not a hard never-edge, add an
+   `AllowedEdge { from, to, why }` to `ALLOWED_EDGES` and a `docs/DECISIONS.md`
+   entry. A hard never-edge has no allowlist escape; route it through the
+   sanctioned seam instead.
+4. Update this section to match the constant, then run `scripts/gate.sh`.
+
 ## Poll loop
 
 Settings `refresh_rate` is `1000`, `2000`, or `4000` milliseconds. Default `2000`.

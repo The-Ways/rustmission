@@ -9,6 +9,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::metainfo::TorrentFileEntry;
+
 pub use super::error::{ErrorKind, RpcError};
 
 /// The Transmission info hash. The only torrent identifier the UI uses (FR-063).
@@ -387,69 +389,6 @@ pub struct InfoDetails {
     pub sections: Vec<InfoSection>,
 }
 
-/// Per-file priority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum FilePriority {
-    /// Not wanted.
-    Skip,
-    /// priority-low.
-    Low,
-    /// priority-normal.
-    Normal,
-    /// priority-high.
-    High,
-}
-
-impl FilePriority {
-    /// The priority control's label.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Skip => "Skip",
-            Self::Low => "Low",
-            Self::Normal => "Normal",
-            Self::High => "High",
-        }
-    }
-
-    /// The RPC priority value, or None for Skip (FR-093).
-    pub const fn rpc_value(self) -> Option<i64> {
-        match self {
-            Self::Skip => None,
-            Self::Low => Some(-1),
-            Self::Normal => Some(0),
-            Self::High => Some(1),
-        }
-    }
-
-    /// Interpret an RPC priority value.
-    pub const fn from_rpc(value: i64) -> Self {
-        match value {
-            -1 => Self::Low,
-            1 => Self::High,
-            _ => Self::Normal,
-        }
-    }
-}
-
-/// One file inside a torrent.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TorrentFileEntry {
-    /// The array index, used verbatim in files-wanted/files-unwanted.
-    pub index: usize,
-    /// The full path as reported by the daemon.
-    pub path: String,
-    /// The last path segment.
-    pub name: String,
-    /// Size in bytes.
-    pub size: u64,
-    /// 0..1 completion.
-    pub progress: f64,
-    /// The per-file priority.
-    pub priority: FilePriority,
-    /// Whether the file is wanted.
-    pub wanted: bool,
-}
-
 /// One swarm participant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Peer {
@@ -634,20 +573,9 @@ impl TorrentSource {
     }
 }
 
-/// What the add dialog shows before uploading (FR-075).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MetainfoView {
-    /// The display name.
-    pub display_name: String,
-    /// The info hash, lower-case hex.
-    pub info_hash: String,
-    /// Total size in bytes.
-    pub total_size: u64,
-    /// Announce URLs.
-    pub announce_urls: Vec<String>,
-    /// The file list with sizes.
-    pub files: Vec<TorrentFileEntry>,
-}
+/// The message shown when the daemon accepted the add but returned no id for
+/// the follow-up `torrent-set` (FR-081).
+pub const MISSING_TORRENT_ID: &str = "Transmission did not return the added torrent id";
 
 /// The result of an add.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -781,7 +709,10 @@ pub struct CertificateDescription {
 /// largest value on the command channel. It is built once per user action and
 /// sent fire-and-forget, so the size is deliberate and boxing it would only
 /// add indirection on a path that is never hot.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Connect carries a whole ServerProfile by design: the command is built once per user action and sent fire-and-forget, and boxing it would add indirection to a path that is never hot"
+)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     /// Connect to a profile with an optional password.

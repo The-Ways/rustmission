@@ -1,0 +1,10 @@
+{
+  "description": "Honest measured OS-level baseline for the real app, captured with scripts/measure_budgets.sh on the release cadence. These values are MEASURED, not the aspirational constitution limits (idle 80 MiB, loaded 150 MiB, payload 2 MiB), which the app currently exceeds; do not confuse the two.",
+  "comparison_rule": "scripts/measure_budgets.sh --compare exits non-zero when any current measurement exceeds its baseline value * 1.10 (a 10% regression budget). Never wired into CI or scripts/gate.sh.",
+  "measured": "2026-10-16",
+  "machine": "M3 Max, macOS 26.5.2",
+  "measurement": "release build of the desktop app against scripts/mock_daemon.py, RSS sampled with ps, payload counted from the served 2,000-torrent slim response",
+  "idle_rss_mib": 104.27,
+  "loaded_rss_mib": 156.0,
+  "payload_bytes": 2185443
+}

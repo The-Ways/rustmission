@@ -34,9 +34,24 @@
 #   * Everything created lives under one mktemp -d directory; the trap kills
 #     the app and the daemon and removes the directory, including on Ctrl-C.
 #
-# Usage: scripts/measure_budgets.sh
-# Exit code: 0 when every budget passes, 1 when any fails or cannot be
-# measured, 2 on a setup error.
+# Usage:
+#   scripts/measure_budgets.sh
+#       Measure and print PASS/FAIL against the aspirational constitution
+#       limits (25 MiB binary, 80 MiB idle, 150 MiB loaded, 2 MiB payload,
+#       16 ms snapshot frame).
+#   scripts/measure_budgets.sh --compare docs/budget-baseline.json
+#       Measure the same way, then compare the OS-level numbers against the
+#       committed honest baseline (docs/budget-baseline.json). A current
+#       measurement above baseline * 1.10 is a regression. The constitution
+#       verdicts are still printed for context, but in --compare mode the
+#       baseline regression budget alone decides the exit code, because the
+#       app is already known to exceed the aspirational limits. Run this on
+#       the release cadence, on the same OS family as the baseline; it is
+#       deliberately NOT part of CI or scripts/gate.sh.
+#
+# Exit code: 0 when every budget passes (or, with --compare, when no
+# measurement regressed), 1 when any fails/regresses or cannot be measured,
+# 2 on a setup error (including an unreadable or incomplete baseline).
 
 set -uo pipefail
 
@@ -55,6 +70,48 @@ PAINT_BUDGET_S=1.0
 
 # Where persist::settings::config_dir() lands on macOS.
 CONFIG_SUBPATH="Library/Application Support/info.theways.rustmission"
+
+usage() {
+    cat <<'USAGE'
+usage: scripts/measure_budgets.sh [--compare BASELINE]
+  no arguments                 measure, then PASS/FAIL against the constitution limits
+  --compare BASELINE           also fail when a measurement exceeds baseline * 1.10
+                               (e.g. --compare docs/budget-baseline.json)
+USAGE
+}
+
+COMPARE_FILE=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    --compare)
+        if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+            echo "--compare needs a baseline path, e.g. --compare docs/budget-baseline.json" >&2
+            usage >&2
+            exit 2
+        fi
+        COMPARE_FILE="$2"
+        shift 2
+        ;;
+    --compare=*)
+        COMPARE_FILE="${1#--compare=}"
+        if [ -z "$COMPARE_FILE" ]; then
+            echo "--compare= needs a baseline path, e.g. --compare=docs/budget-baseline.json" >&2
+            usage >&2
+            exit 2
+        fi
+        shift
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        echo "unknown argument: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+done
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
@@ -530,6 +587,155 @@ printf '\nLimits are MiB (1,048,576 bytes). The payload is %s bytes = %s MiB = %
     "$(python3 -c 'import sys; print("%.2f" % (float(sys.argv[1]) / 1000000.0))' "$FIXTURE_BYTES")"
 printf 'the verdict uses the MiB limit, matching the memory budgets. RSS is ps -o rss= on macOS (KiB).\n'
 printf 'The PROXY rows are not paint measurements; see the header comment for what they time.\n'
+
+# The honest baseline ratchet (PLAN Finding 3). Only the OS-level numbers the
+# baseline records are compared; the in-process 16 ms bound stays in
+# tests/budgets.rs and in the constitution table above. A missing measurement
+# is a failure, not a pass: absence of evidence is not evidence of no
+# regression.
+compare_regression() { # baseline idle_bytes loaded_bytes payload_live_bytes fixture_bytes
+    python3 - "$@" <<'PY'
+import json
+import math
+import sys
+
+path = sys.argv[1]
+idle_bytes = int(sys.argv[2])
+loaded_bytes = int(sys.argv[3])
+payload_live = int(sys.argv[4])
+payload_fixture = int(sys.argv[5])
+
+MIB = 1048576.0
+FACTOR = 1.10
+
+try:
+    with open(path, encoding="utf-8") as handle:
+        baseline = json.load(handle)
+except OSError as error:
+    print(f"compare: cannot read the baseline {path}: {error}")
+    sys.exit(2)
+except ValueError as error:
+    print(f"compare: the baseline {path} is not valid JSON: {error}")
+    sys.exit(2)
+
+if not isinstance(baseline, dict):
+    print(f"compare: the baseline {path} must be a JSON object")
+    sys.exit(2)
+
+print(f"baseline: {path}")
+print(f"measured: {baseline.get('measured', 'unknown')} on {baseline.get('machine', 'unknown')}")
+print(f"rule: a current measurement above baseline * {FACTOR:.2f} is a regression")
+print()
+
+problems = []
+
+
+def check(label, key, current, scale):
+    base = baseline.get(key)
+    if (
+        not isinstance(base, (int, float))
+        or isinstance(base, bool)
+        or not math.isfinite(base)
+        or base <= 0
+    ):
+        problems.append(f"the baseline {key} must be a positive number")
+        return {
+            "label": label,
+            "base": None,
+            "limit": None,
+            "current": None,
+            "current_bytes": None,
+            "limit_bytes": None,
+            "verdict": "BLOCKED",
+            "note": f"baseline {key} missing or invalid",
+        }
+    limit = base * FACTOR
+    if current <= 0:
+        return {
+            "label": label,
+            "base": base,
+            "limit": limit,
+            "current": None,
+            "current_bytes": None,
+            "limit_bytes": limit * scale,
+            "verdict": "BLOCKED",
+            "note": "no current measurement",
+        }
+    value = current / scale
+    verdict = "PASS" if value <= limit else "REGRESSION"
+    return {
+        "label": label,
+        "base": base,
+        "limit": limit,
+        "current": value,
+        "current_bytes": current,
+        "limit_bytes": limit * scale,
+        "verdict": verdict,
+        "note": "",
+    }
+
+
+rows = [
+    check("idle RSS, 0 torrents (MiB)", "idle_rss_mib", idle_bytes, MIB),
+    check("RSS, 2,000 torrents (MiB)", "loaded_rss_mib", loaded_bytes, MIB),
+]
+if payload_live > 0:
+    payload_source = "live served response, run 2"
+    payload = payload_live
+else:
+    payload_source = "offline fixture (--check-only); no live run"
+    payload = payload_fixture
+rows.append(check("2,000-torrent slim payload (bytes)", "payload_bytes", payload, 1.0))
+print(f"payload source: {payload_source}")
+print()
+
+width = max(len(row["label"]) for row in rows)
+print(f"{'METRIC':<{width}}  {'BASELINE':>14}  {'LIMIT':>14}  {'CURRENT':>14}  VERDICT")
+for row in rows:
+    base = f"{row['base']:.2f}" if row["base"] is not None else "-"
+    limit = f"{row['limit']:.2f}" if row["limit"] is not None else "-"
+    current = f"{row['current']:.2f}" if row["current"] is not None else "-"
+    print(f"{row['label']:<{width}}  {base:>14}  {limit:>14}  {current:>14}  {row['verdict']}")
+print()
+
+if problems:
+    for problem in problems:
+        print(f"compare: {problem}")
+    print("compare: FAIL (the baseline is incomplete)")
+    sys.exit(2)
+
+regressions = [row for row in rows if row["verdict"] == "REGRESSION"]
+blocked = [row for row in rows if row["verdict"] == "BLOCKED"]
+if regressions:
+    for row in regressions:
+        print(
+            f"compare: REGRESSION {row['label']}: {row['current']:.4f} > {row['limit']:.4f} "
+            f"(current {row['current_bytes']} B, limit {row['limit_bytes']:.1f} B)"
+        )
+    print("compare: FAIL (a measurement exceeded baseline * 1.10)")
+    sys.exit(1)
+if blocked:
+    for row in blocked:
+        print(f"compare: BLOCKED {row['label']}: {row['note']}")
+    print("compare: FAIL (a budget could not be measured, so no regression can be ruled out)")
+    sys.exit(1)
+print("compare: PASS (every measurement is within baseline * 1.10)")
+sys.exit(0)
+PY
+}
+
+if [ -n "$COMPARE_FILE" ]; then
+    section "regression check against $COMPARE_FILE"
+    compare_regression "$COMPARE_FILE" "$IDLE_BYTES" "$LOADED_BYTES" \
+        "${PAYLOAD_LIVE_BYTES:-0}" "${FIXTURE_BYTES:-0}"
+    COMPARE_STATUS=$?
+    printf '\nThe constitution-limit verdicts above are context only in --compare mode:\n'
+    printf 'the honest baseline regression budget (baseline * 1.10) decides the exit code.\n'
+    if [ "$COMPARE_STATUS" -ne 0 ]; then
+        exit "$COMPARE_STATUS"
+    fi
+    exit 0
+fi
 
 if [ "$FAILURES" -gt 0 ]; then
     exit 1

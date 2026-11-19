@@ -86,9 +86,7 @@ fn InfoRowView(row: InfoRow) -> Element {
                         class: "details__copy",
                         title: "Copy {copy_label}",
                         onclick: move |_| {
-                            match arboard::Clipboard::new()
-                                .and_then(|mut clipboard| clipboard.set_text(copy_value.clone()))
-                            {
+                            match crate::platform::copy_to_clipboard(&copy_value) {
                                 Ok(()) => state.notify(
                                     NoticeKind::Success,
                                     "Copied",
@@ -97,7 +95,7 @@ fn InfoRowView(row: InfoRow) -> Element {
                                 Err(error) => state.notify(
                                     NoticeKind::Error,
                                     "Could not copy",
-                                    error.to_string(),
+                                    error,
                                 ),
                             }
                         },

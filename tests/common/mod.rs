@@ -5,7 +5,33 @@
 //! parse a fixture and adjust it, but it may not retype one.
 #![allow(dead_code)]
 
+pub mod repo;
+
 use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// Point the settings layer at a private temporary directory for this process.
+///
+/// A test that needs `config_dir()` (for example to write a trusted PEM) calls
+/// this first. The directory is created once per process and deliberately kept
+/// alive until the process exits, so parallel tests in the same binary share it
+/// and nothing is ever written under the real per-user configuration directory.
+/// Repeated calls are cheap and safe: the first call wins.
+pub fn hermetic_config() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!(
+            "rustmission-hermetic-config-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the hermetic config directory can be made");
+        rustmission::persist::settings::override_config_dir(dir.clone());
+        dir
+    })
+    .clone()
+}
 
 /// Load a recorded daemon reply from `tests/fixtures/`.
 ///

@@ -1,3 +1,22 @@
+# CI: Linux is the fast gate, macOS is the truth for `src/platform/**`.
+#
+# Both jobs run the same three gates (fmt, clippy, tests) as separate steps so a
+# failure is attributed to one gate at a glance, then run `scripts/gate.sh
+# --fast` to produce `target/gate-report.md` — the single definition of done in
+# scripts/gate.sh. The split steps are the fast signal; gate.sh re-runs the same
+# gates to write the evidence file (cheap once the cache is warm) and its exit
+# code is the authoritative result for the report. The report step and the
+# upload run with `if: always()`, so a red run still leaves evidence; neither
+# can turn a failing run green.
+#
+# Neither job passes `--offline`: GitHub runners have network and a cold cache
+# on the first run. gate.sh itself keeps `--offline` for the hermetic local
+# machine, which is safe here only because the steps above have already filled
+# the registry cache by the time it runs.
+#
+# CI never runs the OS-level budget measurement (`scripts/measure_budgets.sh`):
+# it opens a real window, and the in-process 16 ms check in tests/budgets.rs is
+# release-only (the debug run in `cargo test` prints `budget:debug_build=1`).
 name: CI
 
 on:
@@ -5,22 +24,83 @@ on:
     branches: ["**"]
   pull_request:
 
+# Read-only: this workflow only reads the repository and writes no comments,
+# releases, or packages. No secrets are referenced anywhere in this file.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  check:
+  linux:
+    name: Linux (fast gate)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - name: Install Linux webview and keyring dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             libxdo-dev libssl-dev pkg-config libdbus-1-dev
-      - name: Format
+      - name: Format (G1)
         run: cargo fmt --all -- --check
-      - name: Lint
+      - name: Lint (G2, G3)
         run: cargo clippy --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --all-targets
+      - name: Test (G10-G14)
+        run: cargo test --all-targets --no-fail-fast
+      - name: Gate report
+        if: always()
+        run: scripts/gate.sh --fast
+      - name: Upload gate report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-report-linux
+          path: target/gate-report.md
+          if-no-files-found: warn
+          retention-days: 14
+
+  macos:
+    name: macOS (platform truth)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # macOS needs no package step: Dioxus desktop uses the system WKWebView,
+      # and the keychain backend uses the Security framework, both in the image.
+      - name: Toolchain versions
+        run: |
+          sw_vers
+          rustc --version
+          cargo --version
+      - name: Format (G1)
+        run: cargo fmt --all -- --check
+      - name: Lint (G2, G3)
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test (G10-G14)
+        run: cargo test --all-targets --no-fail-fast
+      - name: Gate report
+        if: always()
+        run: scripts/gate.sh --fast
+      - name: Upload gate report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-report-macos
+          path: target/gate-report.md
+          if-no-files-found: warn
+          retention-days: 14

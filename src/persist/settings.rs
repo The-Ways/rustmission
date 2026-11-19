@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -30,11 +30,36 @@ const SETTINGS_TMP_FILE: &str = "settings.json.tmp";
 /// The preserved copy of an unparsable document.
 const SETTINGS_BAK_FILE: &str = "settings.json.bak";
 
+/// A process-wide configuration-directory override, set once by a test helper.
+static CONFIG_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
 /// The configuration directory from the application id info.theways.rustmission.
+///
+/// An in-process override wins (tests use it so the suite never touches the
+/// real per-user directory), then the read-only `RUSTMISSION_CONFIG_DIR`
+/// environment variable (a manual escape hatch for throwaway runs), then the
+/// platform directory from `directories`.
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = CONFIG_OVERRIDE.get() {
+        return dir.clone();
+    }
+    if let Ok(dir) = std::env::var("RUSTMISSION_CONFIG_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     directories::ProjectDirs::from("info", "theways", "rustmission")
         .map(|dirs| dirs.config_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Point [`config_dir`] at `dir` for the rest of the process.
+///
+/// The first call wins and later calls are ignored, so a test binary can set
+/// its private directory from more than one test without racing. Production
+/// code never calls this.
+pub fn override_config_dir(dir: PathBuf) -> bool {
+    CONFIG_OVERRIDE.set(dir).is_ok()
 }
 
 /// The settings document path.
@@ -139,16 +164,10 @@ pub enum DisplaySize {
     Large,
 }
 
-/// Speed unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SpeedUnit {
-    /// Binary byte units.
-    #[default]
-    Bytes,
-    /// Decimal bit units.
-    Bits,
-}
+/// The speed unit is a formatting concern, so it lives in the pure formatting
+/// layer and `crate::format` need not name the disk layer; settings persist it
+/// and the UI selects it.
+pub use crate::format::SpeedUnit;
 
 /// Per-server transport security.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

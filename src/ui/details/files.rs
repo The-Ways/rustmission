@@ -1,22 +1,21 @@
 //! The Files tab: the torrent's file tree with per-file selection and priority
 //! (FR-092, FR-093).
 //!
-//! The tree itself is built by `map::file_tree`; this module only decides how a
-//! row is drawn and what a checkbox or a priority dropdown sends. Edits are
-//! recorded locally first so a control does not snap back before the next poll
-//! arrives.
+//! The tree itself is built by `domain::tree::file_tree`; this module only
+//! decides how a row is drawn and what a checkbox or a priority dropdown sends.
+//! Edits are recorded locally first so a control does not snap back before the
+//! next poll arrives.
 
 use std::collections::{BTreeSet, HashMap};
 
 use dioxus::prelude::*;
 
+use crate::domain::metainfo::{FilePriority, TorrentFileEntry};
+use crate::domain::tree::{file_tree, FileTreeRow};
 use crate::format;
 use crate::state::AppState;
-use crate::transmission::map::{file_tree, FileTreeRow};
 use crate::transmission::session::CommandSender;
-use crate::transmission::types::{
-    Command, DetailsPayload, FilePriority, TorrentAction, TorrentFileEntry, TorrentId,
-};
+use crate::transmission::types::{Command, DetailsPayload, TorrentAction, TorrentId};
 
 /// The four priorities, in the order the dropdown lists them.
 const PRIORITIES: [FilePriority; 4] = [

@@ -29,7 +29,7 @@ pub fn torrent_source_from(argument: &str) -> Option<TorrentSource> {
         return None;
     }
     let bytes = files::read_bytes(&path).ok()?;
-    let metainfo_base64 = crate::transmission::map::encode_metainfo_base64(&bytes);
+    let metainfo_base64 = crate::domain::metainfo::encode_metainfo_base64(&bytes);
     Some(TorrentSource::File {
         path,
         metainfo_base64,
@@ -63,4 +63,26 @@ pub fn notifications_supported() -> bool {
 /// request, so the update link stays an install step the user performs.
 pub fn open_url(url: &str) -> Result<(), String> {
     open::that_detached(url).map_err(|error| format!("Could not open {url}: {error}"))
+}
+
+/// Copy text to the system clipboard (FR-083, FR-091).
+///
+/// The caller shows the outcome, so a failure keeps the clipboard crate's own
+/// description: the notice already names the action that failed, and the cause
+/// is the part worth adding. `arboard` stays behind this module so no interface
+/// file has to name it.
+pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text.to_string()))
+        .map_err(|error| error.to_string())
+}
+
+/// Read the clipboard's text (FR-083).
+///
+/// `None` covers both an unavailable clipboard and a clipboard holding
+/// something that is not text; the paste path treats both as "nothing to add".
+pub fn clipboard_text() -> Option<String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_text())
+        .ok()
 }

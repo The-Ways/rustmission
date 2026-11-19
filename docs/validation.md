@@ -235,7 +235,7 @@ UI rows, 50-row fixture:
 
 | Check | Status | Evidence |
 | --- | --- | --- |
-| Mock body for every row of the actions table matches `contracts/transmission-rpc.md` §6 exactly; pause-all sends no `ids`; remove-with-data sets `delete-local-data: true`, plain remove omits it | VALIDATED | `tests/rpc_client.rs::simple_actions_use_the_documented_method_and_carry_the_ids`, `pause_all_and_resume_all_omit_the_ids`, `removing_alone_never_asks_for_the_local_data`; label/location/speed/ratio variants in `a_label_is_a_one_element_list_and_clearing_sends_an_empty_one`, `setting_a_location_moves_the_data`, `speed_limits_follow_the_limited_rules_and_blanks_stay_untouched`, `a_ratio_limit_turns_the_mode_on`, `file_priorities_split_wanted_from_unwanted`. |
+| Mock body for every row of the actions table matches `specs/001-rustmission-desktop-client/contracts/transmission-rpc.md` §6 exactly; pause-all sends no `ids`; remove-with-data sets `delete-local-data: true`, plain remove omits it | VALIDATED | `tests/rpc_client.rs::simple_actions_use_the_documented_method_and_carry_the_ids`, `pause_all_and_resume_all_omit_the_ids`, `removing_alone_never_asks_for_the_local_data`; label/location/speed/ratio variants in `a_label_is_a_one_element_list_and_clearing_sends_an_empty_one`, `setting_a_location_moves_the_data`, `speed_limits_follow_the_limited_rules_and_blanks_stay_untouched`, `a_ratio_limit_turns_the_mode_on`, `file_priorities_split_wanted_from_unwanted`. |
 | Delete asks for confirmation only for the data-deleting command and only when `confirm_torrent_deletion` is on | MANUAL | The gate is `src/ui/table.rs` (`confirm_torrent_deletion` → `Modal::RemoveWithData`); `removing_alone_never_asks_for_the_local_data` covers the request side. Seeing the modal (or its absence) needs an interactive window; no automated test exists. |
 
 ## M4 — Add torrents
@@ -247,7 +247,7 @@ UI rows, 50-row fixture:
 | Duplicate reply surfaces the duplicate sentence and sends no `torrent-set` | VALIDATED | `tests/rpc_client.rs::a_duplicate_add_never_triggers_a_follow_up`, `a_duplicate_torrent_result_stays_visible_to_the_caller`; the sentence is raised as `AddOutcome::Duplicate` in `src/app.rs`. The toast on screen was not observed (Findings). |
 | Unchecked files → indexes in `files-unwanted` | VALIDATED | `tests/add_parse.rs::unchecked_files_map_to_their_indexes`. |
 | Peer limit and speed limits in the follow-up `torrent-set`, not in `torrent-add` | VALIDATED | `tests/add_parse.rs::the_follow_up_carries_both_sequential_spellings_and_both_limit_pairs`, `optional_arguments_are_only_present_when_they_were_set`; `tests/rpc_client.rs::an_add_with_options_sends_the_follow_up_set_second`. |
-| `auto_remove_torrents` deletes the source `.torrent` after success, leaves it after failure | MANUAL | Failure leg observed live: the source stayed (`SOURCE_STILL_THERE=yes`). Success leg **not exercisable with the mock** — its `torrent-add` reply carries no `torrent-added` id, so the app reports `MissingId` and never reaches the delete branch (`src/app.rs`, `Event::AddFinished`); no unit test covers it. See F4. |
+| `auto_remove_torrents` deletes the source `.torrent` after success, leaves it after failure | VALIDATED | `tests/worker_poll.rs::auto_remove_deletes_the_source_torrent_only_after_a_successful_add` drives the real worker add and `src/app.rs`'s `Event::AddFinished` handler over the recorded `torrent-added` reply (`tests/fixtures/torrent-add-added.json`) with the real filesystem: success + setting on deletes the file and sends no `torrent-remove`; success + setting off keeps it; a refused add keeps it and withholds `source_path`. The 2026-10-18 live failure leg (`SOURCE_STILL_THERE=yes`) remains recorded in F4. |
 | Advanced modifier held opens the dialog with the always-prompt setting off | VALIDATED | Probe `m4.advanced-modifier-opens-dialog` (`always_prompt=false plain_dialog=false advanced_dialog=true alt_is_advanced=true`) over `state::add_plan` + `state::advanced_modifier`. The physical Alt-held drop was not performed (Findings). |
 | Clipboard holding non-torrent text → warning toast, no RPC | VALIDATED | `tests/add_parse.rs::pasted_text_is_classified_before_any_rpc` (and the same-named mapping test): non-torrent text is classified before any request. The toast on screen was not observed (Findings). |
 
@@ -348,17 +348,28 @@ python3 scripts/mock_daemon.py --torrents 2000 --check-only
 same size. The payload carries no `pieces`/`peers` keys (PASS on that rule).
 DECISIONS records the per-field remedy (poll the union of enabled columns).
 
-**F4 — `auto_remove_torrents` success path is not exercisable with the mock
-(M4 row: MANUAL, not proven).**
+**F4 — `auto_remove_torrents` success path was not exercisable with the mock
+(M4 row: MANUAL, not proven; resolved 2026-11-19, now VALIDATED).**
 `src/app.rs`'s `Event::AddFinished` deletes `source_path` only for
 `AddOutcome::Added` while the setting is on. `scripts/mock_daemon.py` answers
 `torrent-add` with `{"arguments":{},"result":"success"}` — no `torrent-added`
 id — so the app always reports `MissingId` and skips the branch. The source did
 stay in the run (`SOURCE_STILL_THERE=yes`, exactly one add attempt), which is
 the documented "leaves it after failure" behaviour, but the run's outcome was
-`MissingId` rather than a failed add; the success leg has no covering test and
-needs a daemon that returns the added torrent's id (or a mock upgrade that
+`MissingId` rather than a failed add; the success leg had no covering test and
+needed a daemon that returns the added torrent's id (or a mock upgrade that
 echoes one).
+Resolution: the hermetic worker test answers `torrent-add` with the recorded
+real reply in `tests/fixtures/torrent-add-added.json` (which carries
+`torrent-added.id`), uploads a real `.torrent` in a temporary directory, and
+passes every worker event through the real `apply_event`, so all three legs now
+have evidence: success with the setting on deletes the source file, success
+with it off keeps the file, and a refused add keeps the file and withholds
+`source_path`. The test also pins the mechanism: the deletion is a local file
+removal in `src/app.rs`, not an RPC — no `torrent-remove` request is sent on any
+leg, because a torrent-remove only belongs to an explicit
+`TorrentAction::Remove`. See
+`tests/worker_poll.rs::auto_remove_deletes_the_source_torrent_only_after_a_successful_add`.
 
 **F5 — `file-count` is always 0 and `group` is an integer, so the Files count
 and Bandwidth Group are always blank (2026-10-18; exposed by the live level,
@@ -381,7 +392,7 @@ is a design change (derive the count from `files` for the one torrent under the
 cursor, or stop claiming a column that RPC 16 does not populate, and stop
 reading a numeric `group` as a string), so it is flagged here rather than
 patched at the test level. Both `docs/transmission.md` and
-`contracts/transmission-rpc.md` §3 list `file-count` and `group` among the slim
+`specs/001-rustmission-desktop-client/contracts/transmission-rpc.md` §3 list `file-count` and `group` among the slim
 fields, so the documents' claim, and not only the code, is wrong for this
 daemon.
 
@@ -448,7 +459,8 @@ Base checks: `cargo fetch`, `cargo build`, `cargo test --all-targets`
 (166 passed / 0 failed), `cargo clippy --all-targets -- -D warnings`, and
 `cargo fmt --all -- --check` are all green. The two product misses are F1
 (idle RSS) and F2 (loaded RSS); F3 (payload) additionally fails walk item 9, and
-F4 records the one branch the mock cannot reach. The MANUAL set is the
+F4 records the one branch the mock could not reach on 2026-10-16 (closed on
+2026-11-19; see the F4 finding and the M4 row above). The MANUAL set is the
 interactive/packaged/live-daemon surface, plus `dx`-dependent window checks.
 
 The 2026-10-18 addendum adds the live-daemon level (four `#[ignore]`d tests,
@@ -532,3 +544,22 @@ Findings:
 - **The tracker level is protocol-proven, not host-proven.** This is recorded
   as a limit rather than a pass: `docs/DECISIONS.md` (2026-10-20) names the
   fixtures as hand-written and lists the live checks as the user's to run.
+
+## Independent verification pass on 2026-11-19
+
+A verifier who wrote none of this change re-ran the definition of done and the
+PLAN.md §7.4 sabotage drills. `scripts/gate.sh` in full mode exited 0 with
+G1-fmt, G2-G3-clippy, tests-G10-G14, release-build and G13-budgets all PASS in
+`target/gate-report.md`, and each of the seven injected defects made
+`scripts/gate.sh --fast` exit 1 naming the rule and the `file:line` it was
+expected to name: `reqwest`, `arboard` and `crate::persist::secrets` named in a
+view (`R-VIEW-NET`), a `TODO` production comment (`R-COMMENT-SLIP`), an
+`unwrap()` in a production `src/format.rs` function (the G3 clippy deny), an
+`#[allow(...)]` (`R-ALLOW`) and a test name that does not exist in a VALIDATED
+row (G8). Every injected edit was reverted and its sha256 matched the recorded
+pre-injection value before the next drill ran. This pass added, changed and
+weakened no VALIDATED row, claim, threshold or test. Two limits are recorded
+rather than passed over: the report's test summary quotes only the last
+`test result:` line, so its "5 passed" headline under-reports the 347 test lines
+the same log holds, and the G5 phrase ban reads production `//` comments only,
+so a permission-slip phrase in a `///` or `//!` doc comment passes by design.

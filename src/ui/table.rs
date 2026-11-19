@@ -534,7 +534,10 @@ fn window_range(total: usize, scroll_top: f64, viewport_height: f64) -> Range<us
 }
 
 /// One row of the table.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a table row genuinely renders from twelve independent slices of view state and signals; bundling them in a struct would only rename the same parameters and rebuild it for every row"
+)]
 fn row_element(
     row: &TorrentRow,
     index: usize,

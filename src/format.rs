@@ -3,9 +3,8 @@
 //! Every rule here comes from contracts/transmission-rpc.md 5 and is unit
 //! tested in tests/format.rs.
 
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
-
-pub use crate::persist::settings::SpeedUnit;
 
 static LOCAL_OFFSET_SECONDS: OnceLock<i32> = OnceLock::new();
 
@@ -102,6 +101,17 @@ pub fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{} {}", scaled(value), UNITS[index])
     }
+}
+
+/// Speed unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeedUnit {
+    /// Binary byte units.
+    #[default]
+    Bytes,
+    /// Decimal bit units.
+    Bits,
 }
 
 /// A rate: binary byte units, or decimal bit units (FR-034).

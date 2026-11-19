@@ -1256,3 +1256,262 @@ background facts and both workers already depend on that module.
 `src/transmission/update.rs` re-exports it so its call sites and its tests are
 unchanged, `src/transmission/client.rs` calls it from the shared path, and
 `src/indexer/client.rs` imports it from `crate::runtime`.
+
+## 2026-11-19 - The suite runs in a hermetic config directory (src/persist/settings.rs)
+
+`config_dir()` resolved the real per-user directory on every call, and the
+settings suite writes a trusted certificate PEM beside the document. One test
+therefore wrote under `~/Library/Application Support/info.theways.rustmission`
+and failed with `PermissionDenied` on any machine or sandbox that does not let
+the test process write there - an environmental failure that made the whole
+suite red before any product work started.
+
+`config_dir()` now resolves, in order: an in-process `OnceLock<PathBuf>`
+override (set by `tests/common::hermetic_config()`); the read-only
+`RUSTMISSION_CONFIG_DIR` environment variable, kept as a documented escape
+hatch for throwaway runs; then `directories::ProjectDirs`. Nothing ever calls
+`std::env::set_var`, so parallel test threads cannot race, and the override is
+set once per test binary and left in place for the process lifetime.
+
+## 2026-11-19 - The declared MSRV is the one the dependency set needs (Cargo.toml)
+
+`rust-version = "1.76"` was a stale claim: the locked dependency set needs
+1.89. A `rust-toolchain.toml` pin is deliberately not added, because the
+offline build machine's installed toolchain must win; pinning a version that is
+not installed would break `cargo` outright. The manifest now states `1.89`.
+
+## 2026-11-19 - scripts/gate.sh is the single definition of done (scripts/gate.sh)
+
+The repository had the same checks in several places (CI, docs, habit) and no
+one command a human or agent could run to know whether a change was done.
+`scripts/gate.sh` runs, in order: `cargo fmt --all -- --check`,
+`cargo clippy --all-targets --offline -- -D warnings`,
+`cargo test --all-targets --offline`, and (in full mode) a release build plus
+the in-process budget test. It always writes `target/gate-report.md` with the
+commit, toolchain, per-gate verdict, test counts, ignored list, and the age of
+`docs/budget-baseline.json`, then exits non-zero on the first failure.
+
+`--fast` skips the release build and the budget test. The OS-level budgets
+open a real window and stay in `scripts/measure_budgets.sh` on the release
+cadence; CI never claims them.
+
+## 2026-11-19 - tokio test-util is a dev-only feature (Cargo.toml)
+
+The poll-cadence tests need tokio's paused clock. `test-util` is added as a
+dev-dependency feature on the already-locked `tokio 1.53.3`, so it resolves
+offline and changes nothing in the shipped binary. `tokio-macros` was already
+cached because the runtime feature set includes `macros`.
+
+## 2026-11-19 - Clipboard access sits behind the platform wrapper (src/platform/mod.rs)
+
+Three UI call sites reached `arboard` directly - a fixed constitution
+violation: `src/ui/details/info.rs`, `src/ui/menu.rs`, and `src/ui/search.rs`
+each built a `Clipboard` themselves. `arboard` now has exactly one user,
+`src/platform/mod.rs`.
+
+The plan named one wrapper, `copy_to_clipboard`; the menu site turned out to be
+a clipboard *read* (pasting a magnet), so the wrapper exposes both
+`copy_to_clipboard(&str) -> Result<(), String>` and
+`clipboard_text() -> Option<String>`. The call sites keep their existing
+user-visible wording: the copy notices are unchanged, and the paste path still
+treats an unavailable clipboard and non-text content identically (`None`). No
+test exercises the clipboard: both functions are thin delegations to the code
+that was already there, and the platform layer has no headless harness.
+
+## 2026-11-19 - The budget baseline records what was measured, not the aspiration (docs/budget-baseline.json)
+
+The constitution's OS-level targets (idle 80 MiB, loaded 150 MiB, payload
+2 MiB) are not met by the release build: the measured baseline is 104.27 MiB
+idle RSS, 156.0 MiB loaded RSS, and a 2,185,443-byte slim payload for 2,000
+torrents, captured 2026-10-16 on the M3 Max / macOS 26.5.2 machine. Rather than
+keep a target everyone silently knows is false, the measured values are
+committed as `docs/budget-baseline.json`; the aspirational targets stay in the
+constitution, and the delta is visible.
+
+`scripts/measure_budgets.sh --compare docs/budget-baseline.json` exits
+non-zero when any measurement exceeds its baseline by more than 10%. It is a
+release-cadence tool: it opens real windows, so it is never wired into CI or
+`scripts/gate.sh`. `gate.sh` reports how old the baseline file is instead. The
+in-process 16 ms frame bound stays in `tests/budgets.rs` and is release-only;
+debug builds print `budget:debug_build=1` and assert nothing.
+
+## 2026-11-19 - `scripts/gate.sh` labels its steps with the catalogue ids (scripts/gate.sh)
+
+The first draft numbered the script's steps `G1`-`G5` by position, which
+collided with PLAN.md section 6: there, `G3` is the production deny-lints, `G4`
+the `#[allow]` ban and `G5` the comment policy, all of which are enforced by
+`cargo clippy` or by the guard suites rather than by a step of their own. A
+report that says "G4 failed" must mean the allowlist ratchet, not a release
+build.
+
+The script now uses the catalogue's names: `G1-fmt`, `G2-G3-clippy`, `tests-G10-G14`
+(the step that runs the guard suites implementing those gates), and in full
+mode `release-build` plus `G13-budgets`. `G3` rides on the `-D warnings` clippy
+step because the crate-root `deny(...)` turns every production `unwrap`,
+`expect`, `panic`, `todo` and print into a clippy error; there is no second
+command to run. `docs/gates.md` indexes the same ids, and the sabotage test in
+PLAN.md section 7.4 fails at whichever step owns the injected rule.
+
+## 2026-11-19 - The feature map states its gaps instead of inventing coverage (docs/feature-map.md)
+
+Thirty files live under `src/ui/**`. Fifteen rows cite a test that really
+exists; fifteen say `none` with a one-line reason: the sidebar filters,
+`welcome.rs`, the peers and trackers tabs, the three settings tabs, and six
+modals have no headless proof yet. Gate G7 checks that every file appears
+exactly once, that every cited path exists, and that every cited test name
+resolves to a real `fn` - it cannot manufacture tests. A row that says `none`
+is an acknowledged gap, and a `none` in the map is worth more than a plausible
+test name that does not exist, which is exactly the failure this document is
+meant to prevent. Closing the gaps is separate work; the map records where they
+are.
+
+## 2026-11-19 - F4 was a plan error: `auto_remove_torrents` is a local delete, not an RPC (tests/worker_poll.rs)
+
+PLAN.md WP3.2 asked the new worker test to assert that a successful
+`torrent-add` with `auto_remove_torrents` on produces a follow-up
+`torrent-remove` POST. That is not what the product does, and it is not what
+`docs/transmission.md` specifies: the setting deletes the local `.torrent` file
+after a successful upload, and `torrent-remove` belongs only to an explicit
+`TorrentAction::Remove`. The test therefore pins the real contract - success
+with the setting on deletes the source file and sends no `torrent-remove`,
+success with it off keeps the file, a refused add keeps it and withholds
+`source_path` - and the F4 row moves to VALIDATED on that basis, not on the
+plan's mistaken assertion. Where the plan and the product disagree, the
+product's documented behaviour wins and the disagreement is recorded here.
+
+## 2026-11-19 - The UI tests render components headlessly, and say what they cannot reach (tests/ui_behavior.rs)
+
+The new behaviour tests build real `VirtualDom`s around the page-level
+components and assert on rendered markup. Three limits are structural, not
+choices, and are recorded here so a later reader does not mistake the gap for
+coverage:
+
+- The real `App` root cannot be mounted without a window: it calls `use_tray`,
+  `use_titlebar_overlay` (which reaches `desktop::window()` at render) and
+  `use_muda_event_handler`, and the `NoticesHost`/`Toast` components are
+  private. So the tests mount `TorrentsPage`, `DetailsPanel` and `ModalHost`
+  directly, and the notice surface is proven through the status banner raised by
+  a real `ConnectionStateChanged` event instead of a toast.
+- Click events cannot be dispatched headlessly - `dioxus-html` converts them
+  through a global `EVENT_CONVERTER` that only the desktop renderer installs.
+  The tab-switch test therefore performs the same state write the button's
+  handler performs and re-renders; the assertion is still on the DOM.
+- The fixtures avoid dots in torrent names because `torrent_rows` sanitizes
+  `.` to a space.
+
+## 2026-11-19 - `parse_magnet` accepts any 40-character info hash verbatim (src/domain/magnet.rs)
+
+A property test and the UI test both surfaced the same thing: a `btih` of the
+right length is accepted without hex validation (the value is lowercased and
+used as-is). That is lenient, not broken - a bogus hash is rejected by the
+daemon with a clear error, and the add dialog's parse error is reserved for
+text that is not a magnet at all - but the plan's wording ("40-char lower-case
+hex on every `Ok`") was stronger than the product. The tests assert the real
+guarantee: forty characters, lower-cased, with the hex check applied only to
+inputs that were actually hex or base32. Changing the parser to validate hex
+would be a behaviour change no requirement asked for.
+
+## 2026-11-19 - G4/G5/G6 live in the architecture guard, and two real leaks were fixed rather than blessed (tests/architecture_guard.rs)
+
+The guard walks the production region of every file under `src/` (truncated at
+the first `#[cfg(test)]`), assigns each file to one of six layers, and enforces
+three gates in one suite: G4 (no `#[allow` anywhere under `src/`, every
+`#[expect]` carries a reason), G5 (permission-slip phrases, a comment-count
+ratchet, no slash-star blocks, every `#[ignore]` carries a reason) and G6 (hard
+never-edges plus an observed-edge allowlist of thirty entries, each with a
+one-line reason).
+
+Turning it on found two pre-existing leaks, both fixed rather than allowlisted:
+
+- `SpeedUnit` was defined in `persist::settings` and re-exported by `format`, so
+  the pure layer named the disk layer. The enum now lives in `src/format.rs` (it
+  is a formatting concern) and settings re-exports it, so
+  `crate::persist::settings::SpeedUnit` still resolves for the UI and the tests.
+- `MISSING_TORRENT_ID` lived in `transmission::map` while its only caller was
+  `src/state.rs` (view), so the view named a transport module. It now lives in
+  `transmission::types`, the sanctioned shared-shape seam.
+
+Both fixes are pure code motion. The first adds one sanctioned edge,
+`disk -> format` ("settings persist the speed unit and the row sizes owned by the
+pure formatter"), recorded in the allowlist with that reason; the second removes
+an edge instead of adding one. `MAX_PRODUCTION_COMMENTS` stays at the plan's 359
+while the measured tree is 355, so the ratchet has four lines of slack rather
+than zero; measuring it required temporarily setting the ratchet to 1 and
+reading the failure line, because the constant is a ceiling, not a report.
+
+## 2026-11-19 - `parse_magnet` has no error path, so the add dialog has no magnet error text (src/domain/magnet.rs)
+
+The parser returns `Ok` for every input: a magnet with no `xt`, a wrong-length
+hash, or non-hex characters still parses, with the hash empty or taken verbatim
+after lower-casing. The add dialog's parse-error surface therefore only fires
+for `.torrent` files and base64 metainfo, and a headless test cannot assert a
+magnet error message because no magnet input produces one. This is recorded
+rather than changed: rejecting a forty-character non-hex hash would be a new
+product rule, and the daemon already rejects it. If strict validation is wanted,
+`magnet.rs` must return `Err` first, and the dialog must then decide whether Add
+stays enabled - today it is gated only on a source being present.
+
+## 2026-11-19 - The repository now documents its own gates, and the docs are tested (AGENTS.md, docs/gates.md, tests/doc_guard.rs)
+
+Three governance artefacts landed together, and each is checked rather than
+trusted. `AGENTS.md` is the operating manual: the repo map, the six layers and
+their sanctioned seams, the one command, the G1-G14 table with the failure shape
+and the fix for each rule, the comment policy, and the rule that a correction
+repeated twice becomes a test. `docs/gates.md` is the catalogue: one row per
+gate with what it prevents, where it is enforced, and the exact message it
+prints - plus a guard-test index of every test that constitutes a gate.
+`tests/doc_guard.rs` is the part that keeps the other two honest: G7 checks the
+feature map against the tree in both directions, G8 resolves every `VALIDATED`
+claim to a real test and a real path, and G9 checks that the gate catalogue
+indexes exactly the guard tests that exist and only ids G1-G14.
+
+G9 is deliberately sensitive to the live tree: adding or renaming a `#[test]`
+in a guard file turns the build red until the new name is registered in
+`docs/gates.md`. That is the point - the catalogue cannot silently fall behind
+the tests - and it is why a gate change and its registration are one change.
+
+The first G8 run found one stale citation rather than a false claim: two rows
+and a Findings paragraph named `contracts/transmission-rpc.md`, which has never
+existed at that path. They now name the real
+`specs/001-rustmission-desktop-client/contracts/transmission-rpc.md`. Nothing was
+downgraded and no claim was deleted.
+
+## 2026-11-19 - The skills manifest pointed at a directory that does not exist (.specify/integrations/dsh.manifest.json)
+
+The manifest declared ten skill files under `.dsh/skills/`, but the files have
+always lived under `.agents/skills/`; no `.dsh` directory exists. The hashes were
+content hashes, so the repair was a path-prefix rewrite plus a re-verification
+(ten entries, zero mismatches). The three new rustmission skills -
+`rustmission-gates`, `rustmission-add-protocol-method` and
+`rustmission-feature-map` - are pinned in the same manifest with their own
+SHA-256 digests, so the pins and the files move together. A skill the manifest
+cannot find is a skill the next agent will not load.
+
+## 2026-11-19 - The worker takes its poll intervals as a parameter for tests (src/transmission/session.rs)
+
+PLAN.md §5 asked for one new test seam: `start_in(handle, store)`. That is there
+and `start()` delegates to it. A second seam was necessary and is recorded here
+because it is public API the plan did not list: `PollTiming { full_reconcile,
+details_interval }`, its `Default` (the production constants), and
+`start_in_with_timing`.
+
+The reason is that the plan's `#[tokio::test(start_paused = true)]` approach
+deadlocks with real sockets. Tokio's paused clock advances only when the runtime
+is idle, and it treats `reqwest`'s own connect and request timeouts as timers, so
+the paused clock jumps straight to the client's timeout before the mock server
+can answer. The alternative - waiting out a real 30 s reconcile in every run -
+would make the suite slow and flaky. Injecting the two intervals keeps the test
+driving the real loop (the same tick logic, the same `MissedTickBehavior::Delay`,
+the same command channel) while making the timing observable in milliseconds.
+`PollTiming::default()` is the production value, so `start()` and `start_in()`
+cannot drift from what the tests exercise.
+
+## 2026-11-19 - The gate report aggregates every test binary, not the last one (scripts/gate.sh)
+
+The first version of the report quoted the last `test result:` line, which is a
+single binary (typically the last test target) - so a full green run could
+headline "5 passed" while 341 tests had actually run. The report now sums the
+passed, failed and ignored counts across every binary and names how many
+binaries contributed. This changes nothing about pass/fail, only the honesty of
+the evidence a reader sees first.
+

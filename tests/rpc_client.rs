@@ -1446,7 +1446,7 @@ async fn a_url_the_daemon_cannot_fetch_is_downloaded_and_retried_as_metainfo() {
     assert!(adds[1]["arguments"].get("filename").is_none());
     assert_eq!(
         adds[1]["arguments"]["metainfo"],
-        json!(rustmission::transmission::map::encode_metainfo_base64(
+        json!(rustmission::domain::metainfo::encode_metainfo_base64(
             TORRENT
         ))
     );

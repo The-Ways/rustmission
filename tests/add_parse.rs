@@ -3,14 +3,17 @@
 //! Nothing here touches the network: the dialog has to show a torrent's name,
 //! hash, size, trackers and files before the user decides to upload it.
 
+use rustmission::domain::magnet::{link_kind, parse_magnet, LinkKind};
+use rustmission::domain::metainfo::{
+    decode_metainfo_base64, encode_metainfo_base64, is_torrent_bytes, parse_torrent_bytes,
+    FilePriority, TorrentFileEntry, INVALID_METAINFO,
+};
 use rustmission::transmission::fetch::{classify, FetchOutcome};
 use rustmission::transmission::map::{
-    add_follow_up, add_metainfo_request, add_request, added_torrent_id, decode_metainfo_base64,
-    duplicate_torrent, encode_metainfo_base64, is_duplicate, is_fetch_failure, is_torrent_bytes,
-    link_kind, parse_magnet, parse_torrent_bytes, unwanted_indexes, AddRequest, LinkKind,
-    INVALID_METAINFO,
+    add_follow_up, add_metainfo_request, add_request, added_torrent_id, duplicate_torrent,
+    is_duplicate, is_fetch_failure, unwanted_indexes, AddRequest,
 };
-use rustmission::transmission::types::{TorrentFileEntry, TorrentSource, UploadOptions};
+use rustmission::transmission::types::{TorrentSource, UploadOptions};
 use serde_json::{json, Value};
 
 /// A single-file .torrent whose info dict is in bencode key order.
@@ -108,7 +111,7 @@ fn unchecked_files_map_to_their_indexes() {
             name: format!("file{index}"),
             size: 10,
             progress: 0.0,
-            priority: rustmission::transmission::types::FilePriority::Normal,
+            priority: FilePriority::Normal,
             wanted: true,
         })
         .collect();

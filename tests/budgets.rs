@@ -79,7 +79,7 @@ fn row_value(index: usize) -> Value {
         "group": "",
         "hashString": format!("{:040x}", index),
         "id": index,
-        "isPrivate": index % 17 == 0,
+        "isPrivate": index.is_multiple_of(17),
         "isStalled": false,
         "labels": ["linux", "iso"],
         "leftUntilDone": total.saturating_sub(downloaded),

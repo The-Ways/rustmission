@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use super::map;
+use crate::domain::metainfo::{encode_metainfo_base64, is_torrent_bytes};
 
 /// The user agent the download carries.
 const USER_AGENT: &str = concat!("rustmission/", env!("CARGO_PKG_VERSION"));
@@ -102,8 +102,8 @@ pub async fn fetch_torrent(url: &str) -> FetchOutcome {
 /// A bencoded document with an `info` dictionary is a torrent and is encoded
 /// for the `metainfo` argument; anything else is not retried.
 pub fn classify(bytes: &[u8]) -> FetchOutcome {
-    if map::is_torrent_bytes(bytes) {
-        FetchOutcome::Torrent(map::encode_metainfo_base64(bytes))
+    if is_torrent_bytes(bytes) {
+        FetchOutcome::Torrent(encode_metainfo_base64(bytes))
     } else {
         FetchOutcome::NotATorrent
     }

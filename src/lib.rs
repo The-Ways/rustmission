@@ -6,6 +6,22 @@
 //! operating-system call, and `ui` owns the interface and never touches the
 //! network.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::dbg_macro
+    )
+)]
+
+pub mod domain;
 pub mod format;
 pub mod indexer;
 pub mod persist;

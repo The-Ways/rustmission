@@ -105,11 +105,54 @@ impl EventStream {
     }
 }
 
-/// Start the worker and hand back both ends of the protocol.
+/// Start the worker on the shared runtime and hand back both ends of the
+/// protocol.
 pub fn start(store: SettingsStore) -> (CommandSender, EventStream) {
+    start_in(runtime().handle().clone(), store)
+}
+
+/// The poll periods the loops run with; production uses the constants above.
+#[derive(Debug, Clone, Copy)]
+pub struct PollTiming {
+    /// The full reconcile period.
+    pub full_reconcile: Duration,
+    /// The open details view's period.
+    pub details_interval: Duration,
+}
+
+impl Default for PollTiming {
+    fn default() -> Self {
+        Self {
+            full_reconcile: FULL_RECONCILE,
+            details_interval: DETAILS_INTERVAL,
+        }
+    }
+}
+
+/// Start the worker on the caller's runtime.
+///
+/// Every task the worker spawns - the poll loop, the details loop, adds,
+/// actions, trackers and the update check - is spawned on `handle`, which is
+/// why the worker stores it instead of reaching for [`runtime`] itself. The
+/// production entry point [`start`] passes the shared runtime and is otherwise
+/// identical.
+pub fn start_in(
+    handle: tokio::runtime::Handle,
+    store: SettingsStore,
+) -> (CommandSender, EventStream) {
+    start_in_with_timing(handle, store, PollTiming::default())
+}
+
+/// [`start_in`] with explicit poll timing, so a cadence test can drive the real
+/// loops without waiting for the production 30 s reconcile.
+pub fn start_in_with_timing(
+    handle: tokio::runtime::Handle,
+    store: SettingsStore,
+    timing: PollTiming,
+) -> (CommandSender, EventStream) {
     let (command_tx, command_rx) = unbounded_channel();
     let (event_tx, event_rx) = unbounded_channel();
-    runtime().spawn(Worker::new(store, event_tx).run(command_rx));
+    handle.spawn(Worker::new(store, event_tx, handle.clone(), timing).run(command_rx));
     (
         CommandSender { inner: command_tx },
         EventStream { inner: event_rx },
@@ -164,6 +207,10 @@ struct Worker {
     store: SettingsStore,
     secrets: Box<dyn SecretStore>,
     events: UnboundedSender<Event>,
+    /// The runtime every task this worker spawns runs on.
+    handle: tokio::runtime::Handle,
+    /// The poll periods; production uses [`PollTiming::default`].
+    timing: PollTiming,
     /// Bumped on every `Connect` before the first request goes out (FR-014).
     /// The poll loop compares against its own generation to notice it is stale.
     generation: Arc<AtomicU64>,
@@ -196,12 +243,19 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(store: SettingsStore, events: UnboundedSender<Event>) -> Self {
+    fn new(
+        store: SettingsStore,
+        events: UnboundedSender<Event>,
+        handle: tokio::runtime::Handle,
+        timing: PollTiming,
+    ) -> Self {
         let refresh_rate_ms = store.latest().refresh_rate_ms;
         Self {
             store,
             secrets: Box::new(KeyringStore::new()),
             events,
+            handle,
+            timing,
             generation: Arc::new(AtomicU64::new(0)),
             connection: ConnectionState::Disconnected,
             session: None,
@@ -481,7 +535,7 @@ impl Worker {
         };
         let settings = self.store.latest();
         let interval = Duration::from_millis(self.refresh_rate_ms.max(1));
-        let handle = runtime().spawn(poll_loop(
+        let task = self.handle.spawn(poll_loop(
             session,
             self.events.clone(),
             Arc::clone(&self.generation),
@@ -489,10 +543,11 @@ impl Worker {
             Arc::clone(&self.availability),
             Arc::clone(&self.file_counts),
             interval,
+            self.timing.full_reconcile,
             settings.ui.clean_names,
             settings.ui.notifications,
         ));
-        self.poll_task = Some(handle);
+        self.poll_task = Some(task);
         // Contract §4 row 1: connect gets a full slim poll right away, not one
         // interval later (FR-021). `Notify` keeps one permit, so the request
         // is seen even when it lands before the fresh loop first waits.
@@ -519,7 +574,7 @@ impl Worker {
         let refresh = Arc::clone(&self.refresh);
         let affected = ids.clone();
 
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             let (method, arguments) = map::action_request(&action, &ids);
             let outcome = match session.client.call(&method, arguments).await {
                 Ok(reply) => {
@@ -577,7 +632,7 @@ impl Worker {
         let refresh = Arc::clone(&self.refresh);
         let source_path = source.local_path().cloned();
 
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             let outcome = add_outcome(&session.client, &source, &options).await;
             if current.load(Ordering::SeqCst) != session.generation {
                 return;
@@ -620,7 +675,7 @@ impl Worker {
         let current = Arc::clone(&self.generation);
         let availability = Arc::clone(&self.availability);
         let requested_ids = wanted.clone();
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             let arguments = json!({
                 "fields": ["availability"],
                 "ids": wanted.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
@@ -678,7 +733,7 @@ impl Worker {
         let current = Arc::clone(&self.generation);
         let file_counts = Arc::clone(&self.file_counts);
         let requested_ids = wanted.clone();
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             let arguments = json!({
                 "fields": ["files"],
                 "ids": wanted.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
@@ -723,11 +778,12 @@ impl Worker {
         let Some(session) = self.session.clone() else {
             return;
         };
-        self.details_task = Some(runtime().spawn(details_loop(
+        self.details_task = Some(self.handle.spawn(details_loop(
             session,
             self.events.clone(),
             Arc::clone(&self.generation),
             self.store.clone(),
+            self.timing.details_interval,
             id,
             view,
         )));
@@ -764,7 +820,7 @@ impl Worker {
         };
         let events = self.events.clone();
         let current = Arc::clone(&self.generation);
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             let (method, arguments) = map::tracker_add_request(&id, &url);
             let failure = run_tracker_request(&session, &method, arguments).await;
             if current.load(Ordering::SeqCst) != session.generation {
@@ -784,7 +840,7 @@ impl Worker {
         };
         let events = self.events.clone();
         let current = Arc::clone(&self.generation);
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             let document = match lookup_trackers(&session, &id).await {
                 Ok(document) => document,
                 Err(message) => {
@@ -821,7 +877,7 @@ impl Worker {
         };
         let events = self.events.clone();
         let current = Arc::clone(&self.generation);
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             let document = match lookup_trackers(&session, &id).await {
                 Ok(document) => document,
                 Err(message) => {
@@ -867,7 +923,7 @@ impl Worker {
         }
         let events = self.events.clone();
         let current = env!("CARGO_PKG_VERSION");
-        runtime().spawn(async move {
+        self.handle.spawn(async move {
             match update::check_at(current, update::RELEASES_API).await {
                 Ok(Some(info)) => {
                     let _ = events.send(Event::UpdateAvailable {
@@ -989,9 +1045,10 @@ fn list_poll_shape(target: &RefreshTarget) -> (bool, Option<Value>) {
 
 /// The list poll loop: one request in flight, missed ticks skipped, a full
 /// reconcile every 30 seconds (FR-022, FR-023, FR-028).
-// Eight explicit inputs keep the loop free of shared mutable state; grouping
-// them into a struct would only move the same fields behind one name.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "nine explicit inputs keep the poll loop free of shared mutable state; grouping them into a struct would only move the same fields behind one name"
+)]
 async fn poll_loop(
     session: Arc<Session>,
     events: UnboundedSender<Event>,
@@ -1000,6 +1057,7 @@ async fn poll_loop(
     availability: Arc<Mutex<HashSet<TorrentId>>>,
     file_counts: Arc<Mutex<HashSet<TorrentId>>>,
     interval: Duration,
+    full_reconcile: Duration,
     clean_names: bool,
     notifications: bool,
 ) {
@@ -1010,7 +1068,7 @@ async fn poll_loop(
     let mut lost = false;
     // The connect poll is the immediate full one `start_polling` asks for
     // (contract §4 row 1); this deadline makes any tick that sneaks in before
-    // it a full poll too, and it schedules the next 30 s reconcile.
+    // it a full poll too, and it schedules the next full reconcile.
     let mut next_full = Instant::now();
 
     loop {
@@ -1036,7 +1094,7 @@ async fn poll_loop(
             Tick::Requested(target) => list_poll_shape(target),
         };
         if full {
-            next_full = Instant::now() + FULL_RECONCILE;
+            next_full = Instant::now() + full_reconcile;
         }
 
         let fields: Vec<Value> = map::SLIM_FIELDS
@@ -1147,10 +1205,11 @@ async fn details_loop(
     events: UnboundedSender<Event>,
     current: Arc<AtomicU64>,
     store: SettingsStore,
+    interval: Duration,
     id: TorrentId,
     view: DetailsView,
 ) {
-    let mut ticker = tokio::time::interval(DETAILS_INTERVAL);
+    let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
@@ -1452,7 +1511,12 @@ mod tests {
     fn worker_with_secrets(name: &str, secrets: Box<dyn SecretStore>) -> Worker {
         let store = SettingsStore::new(worker_settings_path(name), Settings::default());
         let (events, _event_rx) = unbounded_channel();
-        let mut worker = Worker::new(store, events);
+        let mut worker = Worker::new(
+            store,
+            events,
+            tokio::runtime::Handle::current(),
+            PollTiming::default(),
+        );
         worker.secrets = secrets;
         worker
     }

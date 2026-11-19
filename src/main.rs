@@ -1,5 +1,20 @@
 //! The application entry point (T018, FR-120, FR-124, FR-126, FR-127).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::print_stdout,
+        clippy::print_stderr,
+        clippy::dbg_macro
+    )
+)]
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 

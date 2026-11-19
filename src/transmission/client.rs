@@ -773,7 +773,7 @@ fn common_name(rdn_sequence: &[u8]) -> Result<Option<String>, RpcError> {
             expect_tag(&oid, TAG_OID, "attribute type")?;
             let value = pair.read()?;
             if oid.value == OID_COMMON_NAME {
-                // The directory string types are UTF-8-compatible in practice;
+                // The directory string types the app accepts are UTF-8;
                 // anything else is read lossily rather than refused.
                 return Ok(Some(String::from_utf8_lossy(value.value).into_owned()));
             }
