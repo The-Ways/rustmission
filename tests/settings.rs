@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 
+mod common;
+
 use rustmission::persist::secrets::{
     account as account_of_server, indexer_account, MemorySecretStore, SecretStore, SERVICE,
 };
@@ -492,6 +494,7 @@ fn last_used_is_recorded_and_drives_the_latest_startup_preference() {
 
 #[test]
 fn removing_the_active_profile_forgets_its_certificate_and_pem() {
+    common::hermetic_config();
     let mut settings = Settings::default();
     let mut victim = profile("victim");
     victim.is_default = true;

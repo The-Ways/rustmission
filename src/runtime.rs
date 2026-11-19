@@ -37,13 +37,24 @@ pub(crate) fn ensure_crypto_provider() {
 }
 
 /// The shared runtime, created on first use.
+///
+/// A runtime that cannot be built leaves the whole application without a
+/// scheduler, so there is nothing to degrade to: report it on the log channel
+/// configured for this process and exit with `70` (the `EX_SOFTWARE` code) so
+/// the failure is loud in the process status instead of a silent stall.
 pub fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        let built = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("rustmission-worker")
             .enable_all()
-            .build()
-            .expect("the worker runtime must start")
+            .build();
+        match built {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::error!("the worker runtime must start: {error}");
+                std::process::exit(70);
+            }
+        }
     })
 }

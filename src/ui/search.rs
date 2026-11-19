@@ -297,13 +297,8 @@ fn ReleaseRow(release: Release) -> Element {
                     disabled: copyable.is_none(),
                     onclick: move |_| {
                         if let Some(text) = copyable.as_deref() {
-                            match arboard::Clipboard::new() {
-                                Ok(mut clipboard) => {
-                                    if clipboard.set_text(text.to_string()).is_err() {
-                                        tracing::warn!("the clipboard refused the magnet");
-                                    }
-                                }
-                                Err(error) => tracing::warn!("no clipboard: {error}"),
+                            if let Err(error) = platform::copy_to_clipboard(text) {
+                                tracing::warn!("the clipboard refused the magnet: {error}");
                             }
                         }
                     },

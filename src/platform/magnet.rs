@@ -86,7 +86,7 @@ fn reg(args: &[&str]) -> Result<(), String> {
 
 /// The info hash carried by a magnet link, upper-case hex when it can be read.
 pub fn magnet_hash(magnet: &str) -> Option<String> {
-    crate::transmission::map::parse_magnet(magnet)
+    crate::domain::magnet::parse_magnet(magnet)
         .ok()
         .map(|metainfo| metainfo.info_hash)
 }

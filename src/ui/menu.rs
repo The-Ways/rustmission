@@ -561,9 +561,7 @@ fn add_from_picker(mut state: AppState, commands: &CommandSender, advanced: bool
 /// Paste a magnet or URL from the clipboard, or warn that it held nothing
 /// usable (FR-083).
 fn paste_url(mut state: AppState, commands: &CommandSender, advanced: bool) {
-    let text = arboard::Clipboard::new()
-        .and_then(|mut clipboard| clipboard.get_text())
-        .ok()
+    let text = crate::platform::clipboard_text()
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
 

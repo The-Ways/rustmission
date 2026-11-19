@@ -6,12 +6,14 @@
 
 use dioxus::prelude::*;
 
+use crate::domain::magnet::parse_magnet;
+use crate::domain::metainfo::{decode_metainfo_base64, parse_torrent_bytes, MetainfoView};
+use crate::domain::tree::{file_tree, FileTreeRow};
 use crate::format;
 use crate::persist::settings::{SavedLocation, ServerProfile};
 use crate::state::AppState;
-use crate::transmission::map::{file_tree, parse_magnet, parse_torrent_bytes, FileTreeRow};
 use crate::transmission::session::CommandSender;
-use crate::transmission::types::{Command, MetainfoView, TorrentSource, UploadOptions};
+use crate::transmission::types::{Command, TorrentSource, UploadOptions};
 
 /// The Add Torrent dialog.
 #[component]
@@ -38,7 +40,7 @@ pub fn AddDialog(source: Option<TorrentSource>, advanced: bool) -> Element {
         Some(TorrentSource::Url(_)) => Err(String::new()),
         Some(TorrentSource::File {
             metainfo_base64, ..
-        }) => match crate::transmission::map::decode_metainfo_base64(metainfo_base64) {
+        }) => match decode_metainfo_base64(metainfo_base64) {
             Ok(bytes) => parse_torrent_bytes(&bytes),
             Err(error) => Err(error),
         },

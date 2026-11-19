@@ -2,11 +2,13 @@
 
 mod common;
 
+use rustmission::domain::magnet::{link_kind, parse_magnet, LinkKind};
+use rustmission::domain::metainfo::parse_torrent_bytes;
 use rustmission::format::SpeedUnit;
 use rustmission::transmission::map::{
     availability_percent, bytes_to_kb, file_count, file_entries, info_details, kb_to_bytes,
-    link_kind, parse_magnet, parse_torrent_bytes, status_text, torrent_row, torrent_rows,
-    tracker_id_for_url, trackers, LinkKind, COMPLETE_THRESHOLD, MAX_ETA_SECONDS,
+    status_text, torrent_row, torrent_rows, tracker_id_for_url, trackers, COMPLETE_THRESHOLD,
+    MAX_ETA_SECONDS,
 };
 use rustmission::transmission::types::{Bucket, StatusText, TorrentStatus};
 use serde_json::json;
