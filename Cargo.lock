@@ -4871,7 +4871,7 @@ dependencies = [
 
 [[package]]
 name = "rustmission"
-version = "0.1.7"
+version = "0.1.9"
 dependencies = [
  "arboard",
  "auto-launch",
