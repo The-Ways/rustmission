@@ -50,7 +50,7 @@ capability is identical on all three targets unless a divergence is named.
 | Capability | macOS | Windows | Linux |
 | --- | --- | --- | --- |
 | Indexer manager and tracker search | `/indexers`, its add/edit form, the tracker search overlay, the Trackers menu and the two action-header buttons; no platform gate anywhere | same | same |
-| Tracker keys | keychain account `indexer:<id>` through the same `keyring` build the server passwords use | same | same |
+| Tracker keys | keychain account `indexer:<id>`, or the shared `indexer-group:<base_url>` for Prowlarr peers, through the same `keyring` build the server passwords use | same | same |
 | Tracker HTTP | the shared reqwest/rustls client on the worker runtime; a per-indexer “Allow insecure TLS” choice, and no certificate-trust modal (a tracker's certificate is either accepted by the roots or refused) | same | same |
 
 No row here diverges: the tracker feature is protocol work above the platform layer, and the one

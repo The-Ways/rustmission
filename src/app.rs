@@ -74,6 +74,15 @@ impl IndexerEventStreamContext {
 #[derive(Clone)]
 pub struct StartupNotice(pub Option<Notice>);
 
+/// The server the startup preference resolved to, decided once before the
+/// first render.
+///
+/// `Start` reads this to choose between the full torrent page and the welcome
+/// form without asking the worker for a connection state that has not arrived
+/// yet. `None` means the preference resolved to the welcome form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartupConnection(pub Option<ServerProfile>);
+
 /// The notice for a corrupt document that was moved to `settings.json.bak`
 /// and replaced by defaults (FR-102).
 ///
@@ -93,7 +102,7 @@ pub fn reset_notice() -> Notice {
 #[component]
 pub fn App() -> Element {
     let store = use_context::<SettingsStore>();
-    let state = use_context_provider(|| AppState::new(store.latest()));
+    let mut state = use_context_provider(|| AppState::new(store.latest()));
     let stream = use_context::<EventStreamContext>();
     let commands = use_context::<CommandSender>();
     let inbox = use_context::<Inbox>();
@@ -106,11 +115,18 @@ pub fn App() -> Element {
     // form up. A background start (FR-124) connects the same way - its window
     // is hidden, not inert - so a handoff that arrived with the launch finds a
     // session to be added to.
+    let startup = use_hook(|| resolve_startup(&state.settings.peek()));
+    let startup_profile = match startup {
+        StartupDecision::Connect(profile) => Some(*profile),
+        StartupDecision::Welcome => None,
+    };
+    use_context_provider(|| StartupConnection(startup_profile.clone()));
     let startup_commands = commands.clone();
     use_hook(move || {
-        if let StartupDecision::Connect(profile) = resolve_startup(&state.settings.peek()) {
+        if let Some(server) = startup_profile {
+            state.last_server_id.set(Some(server.id.clone()));
             startup_commands.send(Command::Connect {
-                server: *profile,
+                server,
                 password: None,
             });
         }
@@ -350,6 +366,9 @@ pub fn apply_event(mut state: AppState, event: Event) {
                 state.selection.write().clear();
                 state.details.write().close();
                 state.free_space.set(None);
+            }
+            if let Some(server_id) = connection.server_id() {
+                state.last_server_id.set(Some(server_id.to_string()));
             }
             if let ConnectionState::Connected { server_id, .. } = &connection {
                 state.active_server.set(Some(server_id.clone()));

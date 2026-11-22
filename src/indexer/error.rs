@@ -25,6 +25,8 @@ pub enum IndexerErrorKind {
     Response,
     /// A newer search replaced this one, or the app is closing.
     Cancelled,
+    /// The keychain refused to hand over the tracker key.
+    Keychain,
     /// Anything else.
     Unknown,
 }
@@ -40,6 +42,9 @@ impl IndexerErrorKind {
             IndexerErrorKind::Server => "The tracker is unavailable.",
             IndexerErrorKind::Response => "The tracker returned an invalid response.",
             IndexerErrorKind::Cancelled => "Tracker request cancelled.",
+            IndexerErrorKind::Keychain => {
+                "The tracker key could not be read from the system keychain."
+            }
             IndexerErrorKind::Unknown => "Could not reach the tracker.",
         }
     }

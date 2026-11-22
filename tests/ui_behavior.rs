@@ -25,8 +25,8 @@ use std::rc::Rc;
 use dioxus::core::{AttributeValue, DynamicNode, NoOpMutations, TemplateAttribute, TemplateNode};
 use dioxus::history::{provide_history_context, MemoryHistory};
 use dioxus::prelude::*;
-use rustmission::app::apply_event;
-use rustmission::persist::settings::SpeedUnit;
+use rustmission::app::{apply_event, StartupConnection};
+use rustmission::persist::settings::{ServerProfile, SpeedUnit};
 use rustmission::persist::{Settings, SettingsStore};
 use rustmission::route::Route;
 use rustmission::state::{AppState, Modal};
@@ -68,6 +68,10 @@ thread_local! {
 /// rebuilt and the test body would hold a stale copy. `use_hook` gives the
 /// tree one harness for its lifetime.
 fn harness() -> Rc<Harness> {
+    harness_at("/torrents")
+}
+
+fn harness_at(path: &'static str) -> Rc<Harness> {
     let harness = use_hook(|| {
         let dir = tempfile::tempdir().expect("a temporary settings directory");
         let settings = Settings {
@@ -91,7 +95,7 @@ fn harness() -> Rc<Harness> {
     provide_context(harness.store.clone());
     // The torrent screen's header calls use_navigator(), so the router needs a
     // real history; the in-memory one lets us land on /torrents directly.
-    provide_history_context(Rc::new(MemoryHistory::with_initial_path("/torrents")));
+    provide_history_context(Rc::new(MemoryHistory::with_initial_path(path)));
     HARNESS.with(|slot| *slot.borrow_mut() = Some(harness.clone()));
     harness
 }
@@ -99,6 +103,24 @@ fn harness() -> Rc<Harness> {
 /// The torrent screen, reached through the real router.
 fn torrents_root() -> Element {
     harness();
+    rsx! { Router::<Route> {} }
+}
+
+/// The launch screen with a startup server resolved.
+fn start_with_server_root() -> Element {
+    harness_at("/");
+    provide_context(StartupConnection(Some(ServerProfile {
+        id: "fixture-server".to_string(),
+        host: "fixture.example.org".to_string(),
+        ..ServerProfile::default()
+    })));
+    rsx! { Router::<Route> {} }
+}
+
+/// The launch screen with no startup server.
+fn start_without_server_root() -> Element {
+    harness_at("/");
+    provide_context(StartupConnection(None));
     rsx! { Router::<Route> {} }
 }
 
@@ -470,6 +492,50 @@ fn connection_events_render_status_banners() {
     assert!(
         !lost.contains("No torrents yet."),
         "a lost connection is not an empty list:\n{lost}"
+    );
+
+    apply_event(
+        state,
+        WorkerEvent::ConnectionStateChanged(ConnectionState::Disconnected),
+    );
+    let offline = render(&mut dom);
+    assert!(
+        offline.contains("torrents__banner--offline"),
+        "the disconnected banner is missing from:\n{offline}"
+    );
+    assert!(
+        offline.contains("Connection problem"),
+        "the disconnected banner must name the problem:\n{offline}"
+    );
+    assert!(
+        !offline.contains("No torrents yet."),
+        "a disconnected page is not an empty list:\n{offline}"
+    );
+}
+
+/// A startup server keeps the full page when the attempt fails; the welcome
+/// form is only for a preference that resolved to nothing.
+#[test]
+fn a_startup_server_renders_the_torrent_page_not_the_welcome_form() {
+    let mut dom = mount(start_with_server_root);
+    let markup = render(&mut dom);
+    assert!(
+        markup.contains("torrents__body"),
+        "the torrent page is missing from:\n{markup}"
+    );
+    assert!(
+        !markup.contains("Welcome to rustmission"),
+        "the welcome form must not appear for a resolved startup server:\n{markup}"
+    );
+}
+
+#[test]
+fn a_missing_startup_server_renders_the_welcome_form() {
+    let mut dom = mount(start_without_server_root);
+    let markup = render(&mut dom);
+    assert!(
+        markup.contains("Welcome to rustmission"),
+        "the welcome form is missing from:\n{markup}"
     );
 }
 

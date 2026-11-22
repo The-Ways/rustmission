@@ -1,14 +1,15 @@
 # Screens and interactions
 
-Three routes.
+Four routes.
 
-- `/` welcome, when there is no connected server
+- `/` launch screen: the torrent page when the startup preference resolves to a server, otherwise the welcome form
+- `/welcome` the welcome form
 - `/torrents` the main window
 - `/indexers` the indexer manager
 
 Settings is a layer on top of any route, not a route of its own. Closing settings returns to the screen underneath. The tracker search overlay is a layer too: it opens over whichever route is underneath and closes back onto it (`docs/DECISIONS.md`, 2026-10-20).
 
-Startup connection (`docs/settings.md`) decides whether launch opens welcome, connects to the default server, or connects to the most recently used server.
+Startup connection (`docs/settings.md`) decides whether launch opens welcome, connects to the default server, or connects to the most recently used server. A resolved server opens the torrent page immediately; a failed first attempt is a connection-problem banner on that page, with Retry, never a return to the welcome form. Only a preference that resolves to nothing opens welcome.
 
 ## Window chrome
 
@@ -50,7 +51,7 @@ One form:
 
 Pasting a full URL into Host fills protocol, host, and port and locks those controls until the user edits Host again.
 
-Connect saves the server (new id, not default unless it is the first server), stores the password in the keychain, then connects. Failure stays on this form and shows the connection message. Success goes to `/torrents`.
+Connect saves the server (new id, not default unless it is the first server), stores the password in the keychain, then connects. A failure from this form stays on this form and shows the connection message. A startup connection is different: it already chose the torrent page, so its failure is that page's connection-problem banner. Success goes to `/torrents`.
 
 There is no client dropdown.
 
@@ -219,6 +220,7 @@ Files and peers and trackers show a spinner on first load and an inline error wi
 
 - Connected, zero torrents: empty table, sidebar counts at zero. No illustration required.
 - Connection lost: banner “Connection lost!” over the page. Keep the last rows.
+- Disconnected: banner “Connection problem: the server could not be reached.” over the page, with Retry when the last server is known. The empty-list message is not shown.
 - Synchronizing: a subtle status-bar note shown while a snapshot is pending, not a modal.
 
 ## Indexer manager
@@ -259,7 +261,8 @@ The add and edit dialog is wide, not the small confirm box. Fields, top to botto
 - Tracker URL. Required. A bare host is accepted and becomes `https://`. Anything that is not an http
   or https URL is refused with “Enter the tracker URL, for example https://tracker.example.org.”
 - API path. Defaults to `/api`; always stored with a leading slash.
-- API key. A password field. The placeholder reads “Stored in the keychain” when a key is stored and
+- API key. A password field. Trackers behind one Prowlarr host with `/<id>/api` paths share one
+  stored key, so entering it once covers all of them, and clearing it on one clears it for all of them. The placeholder reads “Stored in the keychain” when a key is stored and
   “The stored key will be deleted” while “Remove the stored key” is ticked; the hint explains that
   leaving it blank keeps the stored key. The key is never read back into the field.
 - Remove the stored key, Enabled, Allow insecure TLS.

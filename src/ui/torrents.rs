@@ -28,8 +28,15 @@ pub fn Torrents() -> Element {
     let connection = state.connection.read().clone();
     let version = connection.version().map(|version| version.to_string());
     let lost = matches!(connection, ConnectionState::Lost { .. });
+    let offline = matches!(connection, ConnectionState::Disconnected);
     let connected = connection.is_connected();
     let syncing = *state.syncing.read();
+    let retry_server = state
+        .last_server_id
+        .read()
+        .clone()
+        .and_then(|id| state.settings.read().server(&id).cloned());
+    let retry_commands = commands.clone();
 
     // Totals cover the filtered rows, never the whole list (FR-038).
     let rows = state.visible();
@@ -81,7 +88,24 @@ pub fn Torrents() -> Element {
                     Sidebar {}
                 }
                 div { class: "torrents__main",
-                    if lost {
+                    if offline {
+                        div { class: "torrents__banner torrents__banner--offline", role: "alert",
+                            span { "Connection problem: the server could not be reached." }
+                            if let Some(server) = retry_server.clone() {
+                                button {
+                                    class: "btn btn--ghost torrents__retry",
+                                    r#type: "button",
+                                    onclick: move |_| {
+                                        retry_commands.send(Command::Connect {
+                                            server: server.clone(),
+                                            password: None,
+                                        });
+                                    },
+                                    "Retry"
+                                }
+                            }
+                        }
+                    } else if lost {
                         div { class: "torrents__banner torrents__banner--lost", role: "status",
                             "Connection lost!"
                         }

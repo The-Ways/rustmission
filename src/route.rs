@@ -8,13 +8,17 @@ use dioxus::prelude::*;
 
 use crate::ui::indexers::Indexers as IndexersScreen;
 use crate::ui::torrents::Torrents as TorrentsScreen;
-use crate::ui::welcome::Welcome as WelcomeScreen;
+use crate::ui::welcome::{Start as StartScreen, Welcome as WelcomeScreen};
 
-/// The three routes of the application.
+/// The four routes of the application.
 #[derive(Routable, Clone, PartialEq, Debug)]
 pub enum Route {
+    /// The launch screen: the torrent page when a startup server resolved,
+    /// otherwise the welcome form.
+    #[route("/", StartScreen)]
+    Start {},
     /// The welcome / connect form.
-    #[route("/", WelcomeScreen)]
+    #[route("/welcome", WelcomeScreen)]
     Welcome {},
     /// The torrent list.
     #[route("/torrents", TorrentsScreen)]

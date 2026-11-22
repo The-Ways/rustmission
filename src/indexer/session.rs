@@ -19,13 +19,13 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Semaphore;
 
 use crate::indexer::client;
-use crate::indexer::error::IndexerError;
+use crate::indexer::error::{IndexerError, IndexerErrorKind};
 use crate::indexer::map::effective_limit;
 use crate::indexer::types::{
     Command, Event, IndexerCaps, IndexerSearchState, IndexerState, Release, SearchOutcome,
     SearchRequest, Secret, Truncation,
 };
-use crate::persist::secrets::{self, KeyringStore, SecretStore};
+use crate::persist::secrets::{self, CachedSecretStore, KeyringStore, SecretStore};
 use crate::persist::settings::{IndexerProfile, Settings, SettingsStore, TlsSecurity};
 use crate::runtime::runtime;
 
@@ -76,7 +76,7 @@ pub fn start(store: SettingsStore) -> (CommandSender, EventStream) {
     let (command_tx, command_rx) = unbounded_channel();
     let (event_tx, event_rx) = unbounded_channel();
     let (notice_tx, notice_rx) = unbounded_channel();
-    let secrets = Box::new(KeyringStore::new());
+    let secrets = Box::new(CachedSecretStore::new(KeyringStore::new()));
     runtime().spawn(Worker::new(store, secrets, event_tx, notice_tx).run(command_rx, notice_rx));
     (
         CommandSender { inner: command_tx },
@@ -88,10 +88,77 @@ pub fn start(store: SettingsStore) -> (CommandSender, EventStream) {
 ///
 /// A blank entry counts as no entry: an empty key would otherwise be sent as
 /// `apikey=`.
-fn stored_key(secrets: &dyn SecretStore, indexer_id: &str) -> Option<String> {
-    secrets
-        .get(&secrets::indexer_account(indexer_id))
-        .filter(|key| !key.trim().is_empty())
+fn is_proxy_indexer_path(path: &str) -> bool {
+    let mut parts = path.trim_matches('/').split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(id), Some("api"), None)
+            if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+    )
+}
+
+/// The Prowlarr base URL shared by this indexer, when its path is a proxy path.
+fn shared_group(indexer: &IndexerProfile, settings: &Settings) -> Option<String> {
+    if !is_proxy_indexer_path(&indexer.api_path) {
+        return None;
+    }
+    let peers = settings
+        .indexers
+        .iter()
+        .filter(|peer| peer.base_url == indexer.base_url && is_proxy_indexer_path(&peer.api_path))
+        .count();
+    (peers >= 2).then_some(indexer.base_url.clone())
+}
+
+/// The account this indexer's key belongs to.
+fn credential_account(indexer: &IndexerProfile, settings: &Settings) -> String {
+    shared_group(indexer, settings)
+        .map(|base_url| secrets::indexer_group_account(&base_url))
+        .unwrap_or_else(|| secrets::indexer_account(&indexer.id))
+}
+
+/// Read an indexer's key, migrating a Prowlarr proxy key to its shared account.
+///
+/// The group keeps one keychain item for every indexer behind the same
+/// Prowlarr host, so one prompt covers all of them. The per-indexer entries
+/// stay in place: the first successful read seeds the group item.
+fn stored_key(
+    secrets: &dyn SecretStore,
+    settings: &Settings,
+    indexer: &IndexerProfile,
+    group_errors: &mut HashSet<String>,
+) -> Result<Option<String>, String> {
+    if let Some(group) = shared_group(indexer, settings) {
+        if group_errors.contains(&group) {
+            return Err("the keychain read was already refused for this host".to_string());
+        }
+        let group_account = secrets::indexer_group_account(&group);
+        match secrets.try_get(&group_account) {
+            Ok(Some(key)) if !key.trim().is_empty() => return Ok(Some(key)),
+            Ok(_) => {}
+            Err(error) => {
+                group_errors.insert(group);
+                return Err(error);
+            }
+        }
+        let own = match secrets.try_get(&secrets::indexer_account(&indexer.id)) {
+            Ok(own) => own,
+            Err(error) => {
+                group_errors.insert(group);
+                return Err(error);
+            }
+        };
+        let Some(key) = own.filter(|key| !key.trim().is_empty()) else {
+            return Ok(None);
+        };
+        if let Err(error) = secrets.set(&group_account, &key) {
+            tracing::warn!(%error, "the shared tracker key could not be cached");
+        }
+        return Ok(Some(key));
+    }
+    Ok(secrets
+        .try_get(&secrets::indexer_account(&indexer.id))?
+        .filter(|key| !key.trim().is_empty()))
 }
 
 /// What identifies the endpoint a background fetch tried.
@@ -173,6 +240,11 @@ struct Worker {
     /// this set the answer would be pruned in the same breath it arrived, and
     /// "Test connection" would print nothing for a tracker being added.
     drafts: HashSet<String>,
+    /// Shared Prowlarr groups whose keychain read was refused this session.
+    ///
+    /// One refusal must not turn into one dialog per indexer behind the same
+    /// host; an explicit Test clears the mark and tries once more.
+    group_errors: HashSet<String>,
     /// Tells the loop when a background request finished.
     notices: UnboundedSender<Notice>,
     /// Discards the answer of a search that a newer search replaced.
@@ -195,6 +267,7 @@ impl Worker {
             testing: HashSet::new(),
             attempted: HashMap::new(),
             drafts: HashSet::new(),
+            group_errors: HashSet::new(),
             notices,
             generation: Arc::new(AtomicU64::new(0)),
         }
@@ -329,10 +402,20 @@ impl Worker {
             }
             self.attempted
                 .insert(indexer.id.clone(), address_key(indexer));
-            pending.push((
-                indexer.clone(),
-                stored_key(self.secrets.as_ref(), &indexer.id),
-            ));
+            match stored_key(
+                self.secrets.as_ref(),
+                settings,
+                indexer,
+                &mut self.group_errors,
+            ) {
+                Ok(key) => pending.push((indexer.clone(), key)),
+                Err(error) => {
+                    self.errors.insert(
+                        indexer.id.clone(),
+                        IndexerError::with_detail(IndexerErrorKind::Keychain, error).to_string(),
+                    );
+                }
+            }
         }
         if pending.is_empty() {
             return;
@@ -362,54 +445,121 @@ impl Worker {
 
     /// The states the interface reads: one per configured indexer, plus any
     /// unsaved draft whose test is still running.
-    fn publish(&self, settings: &Settings) {
-        let mut states: Vec<IndexerState> = settings
-            .indexers
-            .iter()
-            .map(|indexer| IndexerState {
+    fn publish(&mut self, settings: &Settings) {
+        let mut states: Vec<IndexerState> = Vec::with_capacity(settings.indexers.len());
+        for indexer in &settings.indexers {
+            let (has_api_key, key_error) = self.key_state(settings, &indexer.id);
+            states.push(IndexerState {
                 id: indexer.id.clone(),
-                has_api_key: stored_key(self.secrets.as_ref(), &indexer.id).is_some(),
+                has_api_key,
                 caps: self.caps.get(&indexer.id).cloned(),
-                error: self.errors.get(&indexer.id).cloned(),
+                error: self.errors.get(&indexer.id).cloned().or(key_error),
                 testing: self.testing.contains(&indexer.id),
-            })
-            .collect();
-        for id in &self.testing {
+            });
+        }
+        let testing: Vec<String> = self.testing.iter().cloned().collect();
+        for id in &testing {
             if states.iter().any(|state| &state.id == id) {
                 continue;
             }
+            let (has_api_key, key_error) = self.key_state(settings, id);
             states.push(IndexerState {
                 id: id.clone(),
-                has_api_key: stored_key(self.secrets.as_ref(), id).is_some(),
+                has_api_key,
                 caps: self.caps.get(id).cloned(),
-                error: self.errors.get(id).cloned(),
+                error: self.errors.get(id).cloned().or(key_error),
                 testing: true,
             });
         }
         // A draft whose test already finished is not in settings either, and its
         // form is still waiting to print what the tracker said.
-        for id in &self.drafts {
+        let drafts: Vec<String> = self.drafts.iter().cloned().collect();
+        for id in &drafts {
             if states.iter().any(|state| &state.id == id) {
                 continue;
             }
+            let (has_api_key, key_error) = self.key_state(settings, id);
             states.push(IndexerState {
                 id: id.clone(),
-                has_api_key: stored_key(self.secrets.as_ref(), id).is_some(),
+                has_api_key,
                 caps: self.caps.get(id).cloned(),
-                error: self.errors.get(id).cloned(),
+                error: self.errors.get(id).cloned().or(key_error),
                 testing: false,
             });
         }
         self.emit(Event::Indexers(states));
     }
 
+    /// Whether this indexer has a key, and why the keychain would not answer.
+    fn key_state(&mut self, settings: &Settings, indexer_id: &str) -> (bool, Option<String>) {
+        let indexer = settings
+            .indexer(indexer_id)
+            .cloned()
+            .unwrap_or_else(|| IndexerProfile {
+                id: indexer_id.to_string(),
+                ..IndexerProfile::default()
+            });
+        match stored_key(
+            self.secrets.as_ref(),
+            settings,
+            &indexer,
+            &mut self.group_errors,
+        ) {
+            Ok(key) => (key.is_some(), None),
+            Err(error) => (
+                false,
+                Some(format!(
+                    "The tracker key could not be read from the system keychain ({error})."
+                )),
+            ),
+        }
+    }
+
     /// Store or forget an indexer's key, then republish.
     fn set_api_key(&mut self, indexer_id: String, api_key: Secret) {
-        let account = secrets::indexer_account(&indexer_id);
+        let settings = self.store.latest();
+        let profile = settings.indexer(&indexer_id).cloned();
+        let group = profile
+            .as_ref()
+            .and_then(|profile| shared_group(profile, &settings));
+        let account = profile
+            .as_ref()
+            .map(|profile| credential_account(profile, &settings))
+            .unwrap_or_else(|| secrets::indexer_account(&indexer_id));
         let result = match api_key.into_inner() {
             Some(key) => self.secrets.set(&account, &key),
-            None => self.secrets.delete(&account),
+            None => {
+                if let Some(group) = &group {
+                    let peers: Vec<String> = settings
+                        .indexers
+                        .iter()
+                        .filter(|peer| {
+                            shared_group(peer, &settings).as_deref() == Some(group.as_str())
+                        })
+                        .map(|peer| secrets::indexer_account(&peer.id))
+                        .collect();
+                    let mut failure = None;
+                    for peer in peers {
+                        if let Err(error) = self.secrets.delete(&peer) {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                    if failure.is_none() {
+                        failure = self
+                            .secrets
+                            .delete(&secrets::indexer_group_account(group))
+                            .err();
+                    }
+                    failure.map_or(Ok(()), Err)
+                } else {
+                    self.secrets.delete(&account)
+                }
+            }
         };
+        if let Some(group) = &group {
+            self.group_errors.remove(group);
+        }
         if let Err(message) = result {
             self.emit(Event::KeyFailed {
                 indexer_id,
@@ -443,10 +593,30 @@ impl Worker {
         if !self.begin_test(&profile.id) {
             return;
         }
-        let key = api_key
-            .as_deref()
-            .map(str::to_string)
-            .or_else(|| stored_key(self.secrets.as_ref(), &profile.id));
+        let settings = self.store.latest();
+        if let Some(group) = shared_group(&profile, &settings) {
+            self.group_errors.remove(&group);
+        }
+        let key = match api_key.as_deref().map(str::to_string) {
+            Some(key) => Some(key),
+            None => match stored_key(
+                self.secrets.as_ref(),
+                &settings,
+                &profile,
+                &mut self.group_errors,
+            ) {
+                Ok(key) => key,
+                Err(error) => {
+                    self.testing.remove(&profile.id);
+                    self.errors.insert(
+                        profile.id.clone(),
+                        IndexerError::with_detail(IndexerErrorKind::Keychain, error).to_string(),
+                    );
+                    self.publish(&settings);
+                    return;
+                }
+            },
+        };
         // An explicit Test always retries, whatever the refresh path decided.
         self.attempted.remove(&profile.id);
         // Publish `testing` straight away so the form can disable its button.
@@ -466,18 +636,26 @@ impl Worker {
     fn search(&mut self, request: SearchRequest, indexer_ids: Vec<String>) {
         let settings = self.store.latest();
         let wanted = |id: &str| indexer_ids.is_empty() || indexer_ids.iter().any(|w| w == id);
-        let mut work: Vec<(IndexerProfile, Option<String>, Option<IndexerCaps>)> = settings
+        let mut work: Vec<(IndexerProfile, Option<String>, Option<IndexerCaps>)> = Vec::new();
+        let mut failures: Vec<(IndexerProfile, IndexerError)> = Vec::new();
+        for indexer in settings
             .indexers
             .iter()
             .filter(|indexer| indexer.enabled && wanted(&indexer.id))
-            .map(|indexer| {
-                (
+        {
+            match stored_key(
+                self.secrets.as_ref(),
+                &settings,
+                indexer,
+                &mut self.group_errors,
+            ) {
+                Ok(key) => work.push((indexer.clone(), key, self.caps.get(&indexer.id).cloned())),
+                Err(error) => failures.push((
                     indexer.clone(),
-                    stored_key(self.secrets.as_ref(), &indexer.id),
-                    self.caps.get(&indexer.id).cloned(),
-                )
-            })
-            .collect();
+                    IndexerError::with_detail(IndexerErrorKind::Keychain, error),
+                )),
+            }
+        }
         work.sort_by_key(|(indexer, _, _)| (indexer.priority, indexer.display_name()));
 
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -487,7 +665,10 @@ impl Worker {
 
         let request = Arc::new(request);
         runtime().spawn(async move {
-            let mut answers = Vec::with_capacity(work.len());
+            let mut answers = Vec::with_capacity(work.len() + failures.len());
+            for (profile, error) in failures {
+                answers.push((profile, Err(error)));
+            }
             if !work.is_empty() {
                 let permits = Arc::new(Semaphore::new(SEARCH_CONCURRENCY));
                 let mut handles = Vec::with_capacity(work.len());
@@ -615,20 +796,293 @@ mod tests {
     #[test]
     fn a_stored_key_is_read_back_through_its_own_account() {
         let secrets = MemorySecretStore::default();
+        let settings = Settings::default();
+        let mut group_errors = HashSet::new();
         secrets
             .set(&secrets::indexer_account("one"), "key-one")
             .expect("stored");
-        assert_eq!(stored_key(&secrets, "one").as_deref(), Some("key-one"));
-        assert_eq!(stored_key(&secrets, "two"), None);
+        assert_eq!(
+            stored_key(&secrets, &settings, &profile("one"), &mut group_errors)
+                .expect("read")
+                .as_deref(),
+            Some("key-one")
+        );
+        assert_eq!(
+            stored_key(&secrets, &settings, &profile("two"), &mut group_errors).expect("read"),
+            None
+        );
     }
 
     #[test]
     fn a_blank_key_is_not_a_key() {
         let secrets = MemorySecretStore::default();
+        let settings = Settings::default();
+        let mut group_errors = HashSet::new();
         secrets
             .set(&secrets::indexer_account("one"), "   ")
             .expect("stored");
-        assert_eq!(stored_key(&secrets, "one"), None);
+        assert_eq!(
+            stored_key(&secrets, &settings, &profile("one"), &mut group_errors).expect("read"),
+            None
+        );
+    }
+
+    #[derive(Clone)]
+    struct CountingStore {
+        inner: MemorySecretStore,
+        reads: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SecretStore for CountingStore {
+        fn get(&self, account: &str) -> Option<String> {
+            self.inner.get(account)
+        }
+
+        fn try_get(&self, account: &str) -> Result<Option<String>, String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.try_get(account)
+        }
+
+        fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+            self.inner.set(account, secret)
+        }
+
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.inner.delete(account)
+        }
+    }
+
+    #[test]
+    fn a_prowlarr_host_is_unlocked_with_two_keychain_reads() {
+        let inner = CountingStore {
+            inner: MemorySecretStore::default(),
+            reads: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        inner
+            .set(&secrets::indexer_account("indexer-0"), "shared-key")
+            .expect("stored");
+        let secrets = CachedSecretStore::new(inner.clone());
+        let settings = Settings {
+            indexers: (0..58)
+                .map(|index| {
+                    let id = format!("indexer-{index}");
+                    prowlarr_profile(&id, index + 1)
+                })
+                .collect(),
+            ..Settings::default()
+        };
+        let mut group_errors = HashSet::new();
+        for indexer in &settings.indexers {
+            assert_eq!(
+                stored_key(&secrets, &settings, indexer, &mut group_errors)
+                    .expect("read")
+                    .as_deref(),
+                Some("shared-key")
+            );
+        }
+        assert_eq!(
+            inner.reads.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the missing group entry and the seeded entry are the only inner reads"
+        );
+    }
+
+    fn prowlarr_profile(id: &str, indexer_id: u32) -> IndexerProfile {
+        IndexerProfile {
+            id: id.to_string(),
+            name: format!("Prowlarr {indexer_id}"),
+            base_url: "http://prowlarr.example.org:9696".to_string(),
+            api_path: format!("/{indexer_id}/api"),
+            ..profile(id)
+        }
+    }
+
+    #[test]
+    fn prowlarr_proxy_paths_share_one_key() {
+        let secrets = MemorySecretStore::default();
+        let settings = Settings {
+            indexers: vec![prowlarr_profile("yts", 83), prowlarr_profile("tpb", 63)],
+            ..Settings::default()
+        };
+        secrets
+            .set(&secrets::indexer_account("yts"), "shared-key")
+            .expect("stored");
+        let mut group_errors = HashSet::new();
+
+        assert_eq!(
+            stored_key(
+                &secrets,
+                &settings,
+                &settings.indexers[0],
+                &mut group_errors
+            )
+            .expect("read")
+            .as_deref(),
+            Some("shared-key")
+        );
+        assert_eq!(
+            secrets.get(&secrets::indexer_group_account(
+                "http://prowlarr.example.org:9696"
+            )),
+            Some("shared-key".to_string()),
+            "the shared account is seeded from the first indexer"
+        );
+        assert_eq!(
+            stored_key(
+                &secrets,
+                &settings,
+                &settings.indexers[1],
+                &mut group_errors
+            )
+            .expect("read")
+            .as_deref(),
+            Some("shared-key"),
+            "the second indexer reads the shared account, not a missing own key"
+        );
+    }
+
+    struct UnreadableStore;
+
+    impl SecretStore for UnreadableStore {
+        fn get(&self, _account: &str) -> Option<String> {
+            None
+        }
+
+        fn try_get(&self, _account: &str) -> Result<Option<String>, String> {
+            Err("access denied".to_string())
+        }
+
+        fn set(&self, _account: &str, _secret: &str) -> Result<(), String> {
+            Err("access denied".to_string())
+        }
+
+        fn delete(&self, _account: &str) -> Result<(), String> {
+            Err("access denied".to_string())
+        }
+    }
+
+    #[test]
+    fn an_explicit_test_reports_a_refused_keychain_read() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut indexer = profile("one");
+        indexer.enabled = false;
+        let store = SettingsStore::new(
+            directory.path().join("settings.json"),
+            Settings {
+                indexers: vec![indexer.clone()],
+                ..Settings::default()
+            },
+        );
+        let (events, mut event_rx) = unbounded_channel();
+        let (notices, _notice_rx) = unbounded_channel();
+        let mut worker = Worker::new(store, Box::new(UnreadableStore), events, notices);
+
+        worker.test(indexer, Secret::none());
+
+        let Event::Indexers(states) = event_rx.try_recv().expect("published state") else {
+            panic!("expected an indexer state");
+        };
+        let state = states.first().expect("one state");
+        assert!(!state.testing, "the test must not stay running");
+        assert!(
+            state
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("system keychain"),
+            "the row must name the keychain, not a tracker 401: {:?}",
+            state.error
+        );
+    }
+
+    #[test]
+    fn clearing_a_shared_prowlarr_key_removes_both_accounts() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let mut settings = Settings {
+            indexers: vec![prowlarr_profile("yts", 83), prowlarr_profile("tpb", 63)],
+            ..Settings::default()
+        };
+        for indexer in &mut settings.indexers {
+            indexer.enabled = false;
+        }
+        let remembered = settings.clone();
+        let store = SettingsStore::new(directory.path().join("settings.json"), settings);
+        let secrets = MemorySecretStore::default();
+        let view = secrets.clone();
+        view.set(&secrets::indexer_account("yts"), "legacy-yts")
+            .expect("stored");
+        view.set(&secrets::indexer_account("tpb"), "legacy-tpb")
+            .expect("stored");
+        let (events, _event_rx) = unbounded_channel();
+        let (notices, _notice_rx) = unbounded_channel();
+        let mut worker = Worker::new(store, Box::new(secrets), events, notices);
+        let group = secrets::indexer_group_account("http://prowlarr.example.org:9696");
+
+        worker.set_api_key(
+            "yts".to_string(),
+            Secret::new(Some("shared-key".to_string())),
+        );
+        assert_eq!(view.get(&group), Some("shared-key".to_string()));
+
+        worker.set_api_key("yts".to_string(), Secret::none());
+        assert_eq!(
+            view.get(&group),
+            None,
+            "the shared account is cleared, not left behind for the peers"
+        );
+        assert_eq!(view.get(&secrets::indexer_account("yts")), None);
+        assert_eq!(
+            view.get(&secrets::indexer_account("tpb")),
+            None,
+            "a peer's legacy key would re-seed the group on the next refresh"
+        );
+        let mut group_errors = HashSet::new();
+        assert_eq!(
+            stored_key(
+                &view,
+                &remembered,
+                &remembered.indexers[1],
+                &mut group_errors
+            )
+            .expect("read"),
+            None,
+            "the next read must not resurrect the cleared key from a peer"
+        );
+        assert_eq!(view.get(&group), None);
+    }
+
+    #[test]
+    fn ordinary_api_paths_do_not_share_a_key() {
+        let secrets = MemorySecretStore::default();
+        let settings = Settings {
+            indexers: vec![profile("one"), profile("two")],
+            ..Settings::default()
+        };
+        secrets
+            .set(&secrets::indexer_account("one"), "key-one")
+            .expect("stored");
+        let mut group_errors = HashSet::new();
+        assert_eq!(
+            stored_key(
+                &secrets,
+                &settings,
+                &settings.indexers[0],
+                &mut group_errors
+            )
+            .expect("read")
+            .as_deref(),
+            Some("key-one")
+        );
+        assert_eq!(
+            stored_key(
+                &secrets,
+                &settings,
+                &settings.indexers[1],
+                &mut group_errors
+            )
+            .expect("read"),
+            None
+        );
     }
 
     #[test]

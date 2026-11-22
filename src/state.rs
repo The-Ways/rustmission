@@ -404,6 +404,9 @@ pub struct AppState {
     pub free_space: Signal<Option<u64>>,
     /// The server the current list belongs to.
     pub active_server: Signal<Option<String>>,
+    /// The server this process last connected to, or tried to, so a full page
+    /// can offer Retry after startup without falling back to the welcome form.
+    pub last_server_id: Signal<Option<String>>,
     /// Whether the search field should take focus on the next frame.
     pub focus_search: Signal<bool>,
     /// Set when a connection attempt failed, so the welcome form can show it.
@@ -441,6 +444,7 @@ impl AppState {
             settings: Signal::new(settings),
             free_space: Signal::new(None),
             active_server: Signal::new(None),
+            last_server_id: Signal::new(None),
             focus_search: Signal::new(false),
             connect_error: Signal::new(None),
             pending_magnet: Signal::new(None),

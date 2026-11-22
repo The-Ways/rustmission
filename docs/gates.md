@@ -89,6 +89,8 @@ table and the files, so the list is both documentation and the registry.
 | `G12` | `tests/ui_behavior.rs::windowed_row_count_renders_only_the_visible_slice` | Only the visible slice plus overscan is rendered. |
 | `G12` | `tests/ui_behavior.rs::search_filter_narrows_the_rendered_rows` | The search filter changes what the table renders. |
 | `G12` | `tests/ui_behavior.rs::connection_events_render_status_banners` | Connection events produce the documented banners. |
+| `G12` | `tests/ui_behavior.rs::a_startup_server_renders_the_torrent_page_not_the_welcome_form` | A resolved startup server opens the torrent page, not the welcome form. |
+| `G12` | `tests/ui_behavior.rs::a_missing_startup_server_renders_the_welcome_form` | A startup preference that resolves to nothing opens the welcome form. |
 | `G12` | `tests/ui_behavior.rs::details_payload_then_tab_switch_renders_the_files_view` | A details payload plus a tab switch renders the files view. |
 | `G12` | `tests/ui_behavior.rs::add_modal_reports_an_unreadable_torrent_file` | The add dialog reports an unreadable file. |
 | `G12` | `tests/ui_behavior.rs::add_modal_without_a_source_disables_the_add_button` | Add is disabled until a source exists. |
