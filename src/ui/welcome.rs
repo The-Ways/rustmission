@@ -3,6 +3,7 @@
 use dioxus::prelude::*;
 use uuid::Uuid;
 
+use crate::app::StartupConnection;
 use crate::persist::settings::{
     normalize_rpc_path, split_server_url, ServerProfile, SettingsStore, StartupMode,
     DEFAULT_RPC_PATH,
@@ -12,9 +13,33 @@ use crate::state::{add_profile, set_default_profile, AppState};
 use crate::transmission::session::CommandSender;
 use crate::transmission::types::{Command, ConnectionState};
 use crate::ui::titlebar::TitleBar;
+use crate::ui::torrents::Torrents;
 
 /// The placeholder shown for the connection path.
 const PATH_HINT: &str = "The Transmission RPC path, /transmission/rpc by default.";
+
+/// The launch screen.
+///
+/// A startup preference that resolved to a server means the full torrent page,
+/// even if the first attempt fails: a lost connection is a banner on the page,
+/// not a reason to ask for the address again. Only a preference that resolved
+/// to nothing shows the welcome form on the first frame.
+#[component]
+pub fn Start() -> Element {
+    let startup = use_context::<StartupConnection>();
+    let navigator = use_navigator();
+    let showing_torrents = startup.0.is_some();
+    use_effect(move || {
+        if showing_torrents {
+            navigator.push(Route::Torrents {});
+        }
+    });
+    if showing_torrents {
+        rsx! { Torrents {} }
+    } else {
+        rsx! { Welcome {} }
+    }
+}
 
 /// A connection form for a single Transmission server.
 #[component]

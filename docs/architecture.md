@@ -247,6 +247,10 @@ If a poll exceeds the interval, skip the missed tick. Never queue overlapping po
 
 Show “Connection lost” when a poll fails for a reason other than a stale generation. Keep the last good rows on screen. Retry on the same interval. Clear the banner on the next success.
 
+At launch, a startup preference that resolves to a server renders `/torrents` before the first worker answer and sends the connect command. If that first attempt fails, the worker reports `Disconnected`; the page stays up with a connection-problem banner and a Retry action for the last server. `Disconnected` is not a command to show the welcome form. Only `StartupDecision::Welcome` does that.
+
+The indexer worker wraps the keychain in a process-scoped `CachedSecretStore`: a successful read is reused until this process writes or deletes that account, so one refresh cannot raise one access dialog per indexer. Prowlarr proxy paths (`/<numeric-id>/api`) that share a `base_url` also share the account `indexer-group:<base_url>`; the first legacy `indexer:<id>` read seeds it. Clearing the shared key deletes the group and every peer's legacy item, so the next refresh cannot re-seed it from a peer. A refused read is remembered per host for the session and reported on the affected rows instead of being retried for every peer.
+
 If a single poll takes longer than `max(refresh_rate * 2, 3000)` ms, mark the sync as slow in the status bar until it finishes. Electorrent does this with a slow-sync threshold.
 
 ## UI rendering rules

@@ -1557,3 +1557,31 @@ stops being read. This is deliberately not a gate: the project lives on GitHub,
 and a gate that needs network access cannot run in this offline checkout. The
 rule is therefore written where agents read it (AGENTS.md) with the exact `gh`
 commands and the project's ids, so it can be followed without a search.
+
+## 2026-11-21 - Startup failure stays on the page, and Prowlarr peers share one keychain item (src/ui/welcome.rs, src/indexer/session.rs)
+
+A failing startup connection used to leave the router on `/`, which is the
+welcome form. That made a temporary daemon outage look like a first run and
+asked for the server address again. The root route is now a launch screen: a
+startup preference that resolves to a server renders the torrent page at once
+and connects in the background, so a failure becomes the page's
+connection-problem banner with a Retry action for the last server. Only a
+preference that resolves to nothing shows the welcome form. The form is still a
+route (`/welcome`) and still owns its own failure message when the user connects
+from it.
+
+The indexer worker now caches successful keychain reads for the life of the
+process, and trackers that sit behind the same Prowlarr host (`/<numeric>/api`
+paths under one `base_url`) share the keychain account
+`indexer-group:<base_url>`. The first read of a legacy `indexer:<id>` item seeds
+the shared item, and every peer reads it through the cache. This turns 58
+keychain reads into at most two: the missing shared item and the one legacy item
+that seeds it. The legacy per-indexer items are deliberately left in place, so a
+downgrade still finds its keys; they are deleted with their own indexer or when
+the shared key is cleared.
+A refused read is remembered per host for the session, reported on the affected
+rows, and not retried for every peer. Writing or deleting a key clears that mark
+and the cached value, which is what makes an explicit Test or Save meaningful.
+Clearing a shared key deletes the group item and every peer's legacy item:
+leaving a peer's item behind would let the next refresh re-seed the group from
+it and make "Remove the stored key" a no-op.

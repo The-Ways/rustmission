@@ -1,6 +1,6 @@
 # Settings and persistence
 
-Store settings at `<config dir>/settings.json`. Store passwords and tracker keys only in the OS keychain, service `rustmission`: account `server:<server-id>` for a server password, `indexer:<indexer-id>` for a tracker API key.
+Store settings at `<config dir>/settings.json`. Store passwords and tracker keys only in the OS keychain, service `rustmission`: account `server:<server-id>` for a server password, `indexer:<indexer-id>` for a tracker API key, and `indexer-group:<base-url>` for the one key shared by Prowlarr indexers under `/<numeric-id>/api`.
 
 On load, merge with defaults the way Electorrent’s `normalizeSettings` does: missing keys take the default, unknown keys are ignored. Corrupt JSON: move the file to `settings.json.bak` and start from defaults, then toast once that settings were reset.
 
@@ -42,9 +42,9 @@ Window bounds live in the same file under `window`.
 
 `startup`: `default` | `ask` | `latest`.
 
-- `default`: connect to the server flagged `default`. If none, open welcome.
-- `ask`: open welcome even when servers exist. Welcome lists saved servers above the form.
-- `latest`: connect to the server with the greatest `last_used_unix_ms`.
+- `default`: connect to the server flagged `default`. If none, open welcome. If the server is unreachable, the torrent page stays up with its connection-problem banner.
+- `ask`: open welcome even when servers exist. Welcome lists saved servers above the form. A connection that succeeds from this form goes to the torrent page.
+- `latest`: connect to the server with the greatest `last_used_unix_ms`. If it is unreachable, the torrent page stays up with its connection-problem banner.
 
 `system_startup`: `disabled` | `open` | `background`. Hidden on Linux. See `docs/desktop.md`.
 
@@ -110,8 +110,9 @@ At most one server has `default: true`. Toggling one on clears the others.
 An indexer is a Torznab tracker consulted for search results; it is not a download client, and indexers
 are global rather than per server (`docs/DECISIONS.md`, 2026-10-20).
 
-There is no key field, by design: the API key lives in the keychain under `indexer:<indexer-id>` and
-never reaches this document. Deleting an indexer deletes that account.
+There is no key field, by design: the API key lives in the keychain under `indexer:<indexer-id>`
+(or the shared `indexer-group:<base-url>`) and never reaches this document. Removing an indexer
+deletes its own account; a shared group stays while another peer still uses it.
 
 Normalize on load:
 
