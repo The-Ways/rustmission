@@ -1397,33 +1397,50 @@ pub const PERIODIC_TARGET: RefreshTarget = RefreshTarget::RecentlyActive;
 
 /// Add one torrent and reduce the whole handshake to an outcome (FR-077 - FR-082).
 ///
-/// A URL is first offered to the daemon as a `filename`. When the daemon cannot
-/// fetch it, the URL is downloaded here and the add is retried as base64
-/// `metainfo`; a body that is not a torrent is reported and never retried. A
-/// successful or duplicate add never reaches the retry (FR-079).
+/// An HTTP(S) URL is resolved in this process first so `3xx` redirects to
+/// `magnet:?` become native magnet adds and `.torrent` responses travel as
+/// base64 `metainfo` without exposing query-string API keys to the daemon.
+/// Only when this machine cannot reach or authenticate to the host is the URL
+/// offered to the daemon as `filename` (FR-079).
 async fn add_outcome(
     client: &RpcClient,
     source: &TorrentSource,
     options: &UploadOptions,
 ) -> AddOutcome {
-    let request = map::add_request(source, options);
-    let outcome = send_add(client, &request).await;
-    if let (TorrentSource::Url(url), AddOutcome::Failed { message, .. }) = (source, &outcome) {
-        if map::is_fetch_failure(message) {
-            return fetch_and_retry(client, url, options).await;
-        }
+    if let TorrentSource::Url(url) = source {
+        return add_url_outcome(client, url, options).await;
     }
-    outcome
+    let request = map::add_request(source, options);
+    send_add(client, &request).await
 }
 
-/// Download a URL the daemon could not and retry the add with its bytes.
-async fn fetch_and_retry(client: &RpcClient, url: &str, options: &UploadOptions) -> AddOutcome {
+/// Resolve an HTTP(S) URL into a magnet or base64 metainfo, falling back to
+/// daemon-side fetching only when this machine cannot reach or authenticate to
+/// the host.
+async fn add_url_outcome(client: &RpcClient, url: &str, options: &UploadOptions) -> AddOutcome {
     match fetch::fetch_torrent(url).await {
         fetch::FetchOutcome::Torrent(metainfo_base64) => {
             let request = map::add_metainfo_request(&metainfo_base64, options);
             send_add(client, &request).await
         }
+        fetch::FetchOutcome::Magnet(magnet) => {
+            let request = map::add_request(&TorrentSource::Magnet(magnet), options);
+            send_add(client, &request).await
+        }
         fetch::FetchOutcome::NotATorrent => AddOutcome::NotATorrent,
+        fetch::FetchOutcome::RetryOnDaemon(app_error) => {
+            let request = map::add_request(&TorrentSource::Url(url.to_string()), options);
+            let outcome = send_add(client, &request).await;
+            if let AddOutcome::Failed { message, .. } = &outcome {
+                if map::is_fetch_failure(message) {
+                    return AddOutcome::Failed {
+                        kind: ErrorKind::Response,
+                        message: app_error,
+                    };
+                }
+            }
+            outcome
+        }
         fetch::FetchOutcome::Failed(message) => AddOutcome::Failed {
             kind: ErrorKind::Response,
             message,

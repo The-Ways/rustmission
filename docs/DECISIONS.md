@@ -1585,3 +1585,33 @@ and the cached value, which is what makes an explicit Test or Save meaningful.
 Clearing a shared key deletes the group item and every peer's legacy item:
 leaving a peer's item behind would let the next refresh re-seed the group from
 it and make "Remove the stored key" a no-op.
+
+## 2026-12-10 - HTTP torrent URLs resolve in the application first, including `3xx` redirects to `magnet:` (FR-079)
+
+Indexer proxies such as Prowlarr omit `magneturl` and `infohash` on lazy-scraped
+public indexers and emit only a `/download?apikey=...&link=...` HTTP URL. On
+`GET`, Prowlarr responds with `HTTP 301 Moved Permanently` and
+`Location: magnet:?xt=...`. Transmission's libcurl refuses to follow an HTTP
+redirect to a `magnet:` scheme (returning `gotMetadataFromURL: ...`), and
+`reqwest` likewise stops on a non-HTTP redirect scheme and returns the `301`
+response to the caller. Previously `src/transmission/fetch.rs` rejected any
+non-2xx response, surfacing `answered with HTTP 301 Moved Permanently` with the
+raw query string and Prowlarr API key in the notice.
+
+`src/transmission/fetch.rs` now uses an explicit redirect policy (up to 10
+HTTP(S) hops) that stops on `magnet:` redirects and extracts the `Location`
+header as `FetchOutcome::Magnet`, and `classify` also accepts a small single-token
+`magnet:?` body. Error messages strip query strings, fragments, and embedded
+credentials via `display_url` and `reqwest::Error::without_url` so API keys and
+passkeys never appear in notices.
+
+`src/transmission/session.rs` now resolves `TorrentSource::Url` in the
+application *before* calling `torrent-add`: magnet redirects become native
+`filename: "magnet:?..."` adds and `.torrent` responses become base64 `metainfo`
+adds in a single RPC call without exposing Prowlarr API keys to a remote daemon
+or waiting for the daemon to time out on LAN-only hosts. When the desktop
+machine cannot reach the host (DNS, connect, timeout, TLS) or receives HTTP
+`401` / `403` (for example, an IP-locked seedbox tracker), the worker still
+falls back to offering `filename: "<url>"` to Transmission and surfaces the
+redacted application error only if the daemon also answers with
+`gotMetadataFromURL`.

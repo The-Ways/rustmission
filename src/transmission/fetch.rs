@@ -1,11 +1,14 @@
-//! Downloading a `.torrent` URL the daemon could not fetch itself (FR-079).
+//! Resolving an HTTP(S) torrent URL in the application before calling Transmission (FR-079).
 //!
-//! Transmission normally resolves a `filename` URL on its own. When it reports
-//! `gotMetadataFromURL: ...` instead - an installation with no outbound access,
-//! or a link that answers with something unexpected - the application fetches
-//! the URL here and retries the add with the base64 `metainfo` a `.torrent`
-//! file would send. The bytes are bounded in time and in size, and a body that
-//! does not read as a torrent is reported rather than sent on.
+//! Indexer proxies such as Prowlarr frequently answer a download URL with an
+//! HTTP redirect to a `magnet:?` URI, which Transmission's libcurl refuses to
+//! follow, or live on a LAN the daemon cannot reach. Resolving the URL here
+//! turns a `3xx` redirect to `magnet:?` (or a plain magnet body) into a native
+//! magnet add, turns a bencoded `.torrent` body into base64 `metainfo`, rejects
+//! web pages without touching the daemon, and falls back to offering the URL to
+//! Transmission only when this machine cannot reach or authenticate to the
+//! host. The download is bounded in redirects, time, and size, and query
+//! strings are stripped from error messages so API keys never appear on screen.
 
 use std::time::Duration;
 
@@ -23,21 +26,54 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The largest body this will keep, in bytes.
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
+/// The largest plain-text magnet body `classify` will inspect, in bytes.
+const MAX_MAGNET_BODY_BYTES: usize = 64 * 1024;
+
+/// The maximum number of HTTP(S) redirect hops before aborting.
+const MAX_REDIRECTS: usize = 10;
+
 /// The message a body past the size cap produces.
 pub const TOO_LARGE: &str = "The .torrent download is too large to use.";
 
-/// What downloading a torrent URL produced.
+/// What resolving a torrent URL produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchOutcome {
     /// A bencoded torrent, already base64-encoded for the `metainfo` argument.
     Torrent(String),
-    /// The body was not a torrent - most often the web page a link pointed at.
+    /// A magnet URI obtained from a redirect `Location` header or plain body.
+    Magnet(String),
+    /// The body was not a torrent or magnet - most often the web page a link pointed at.
     NotATorrent,
-    /// The download itself could not be made.
+    /// This machine could not reach or authenticate to the host; the daemon may still succeed.
+    RetryOnDaemon(String),
+    /// The download failed in a way the daemon cannot recover from.
     Failed(String),
 }
 
-/// Download `url` and decide whether it is a `.torrent` (FR-079).
+/// Strip query strings, fragments, and embedded credentials before formatting a
+/// URL in a user-facing notice so API keys and tracker passkeys never leak.
+pub fn display_url(url: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(url) {
+        let _ = parsed.set_password(None);
+        let _ = parsed.set_username("");
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.into();
+    }
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    if let Some((scheme, rest)) = without_query.split_once("://") {
+        let (authority, tail) = match rest.find('/') {
+            Some(slash) => (&rest[..slash], &rest[slash..]),
+            None => (rest, ""),
+        };
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            return format!("{scheme}://{host}{tail}");
+        }
+    }
+    without_query.to_string()
+}
+
+/// Download `url` and decide whether it resolves to a `.torrent` or a magnet (FR-079).
 pub async fn fetch_torrent(url: &str) -> FetchOutcome {
     // The download may be the first TLS handshake of the process, so the
     // rustls provider is installed here exactly as the update check does.
@@ -46,6 +82,16 @@ pub async fn fetch_torrent(url: &str) -> FetchOutcome {
         .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let scheme = attempt.url().scheme();
+            if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+                attempt.stop()
+            } else if attempt.previous().len() > MAX_REDIRECTS {
+                attempt.error("too many redirects")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
     {
         Ok(client) => client,
@@ -55,19 +101,36 @@ pub async fn fetch_torrent(url: &str) -> FetchOutcome {
             ))
         }
     };
+    let shown = display_url(url);
     let mut response = match client.get(url).send().await {
         Ok(response) => response,
         Err(error) => {
-            return FetchOutcome::Failed(format!(
-                "The .torrent at {url} could not be reached ({error})."
-            ))
+            let unrecoverable = error.is_redirect() || error.is_builder();
+            let detail = error.without_url();
+            let message = format!("The .torrent at {shown} could not be reached ({detail}).");
+            return if unrecoverable {
+                FetchOutcome::Failed(message)
+            } else {
+                FetchOutcome::RetryOnDaemon(message)
+            };
         }
     };
     let status = response.status();
+    if status.is_redirection() {
+        if let Some(magnet) = magnet_from_location(response.headers()) {
+            return FetchOutcome::Magnet(magnet);
+        }
+    }
     if !status.is_success() {
-        return FetchOutcome::Failed(format!(
-            "The .torrent at {url} answered with HTTP {status}."
-        ));
+        let message = format!("The .torrent at {shown} answered with HTTP {status}.");
+        return if matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            FetchOutcome::RetryOnDaemon(message)
+        } else {
+            FetchOutcome::Failed(message)
+        };
     }
     if response
         .content_length()
@@ -88,9 +151,10 @@ pub async fn fetch_torrent(url: &str) -> FetchOutcome {
             }
             Ok(None) => break,
             Err(error) => {
+                let detail = error.without_url();
                 return FetchOutcome::Failed(format!(
-                    "The .torrent at {url} could not be read ({error})."
-                ))
+                    "The .torrent at {shown} could not be read ({detail})."
+                ));
             }
         }
     }
@@ -100,11 +164,49 @@ pub async fn fetch_torrent(url: &str) -> FetchOutcome {
 /// Decide what a downloaded body is (FR-079).
 ///
 /// A bencoded document with an `info` dictionary is a torrent and is encoded
-/// for the `metainfo` argument; anything else is not retried.
+/// for the `metainfo` argument; a plain-text magnet URI is returned as a
+/// magnet; anything else is reported as not a torrent.
 pub fn classify(bytes: &[u8]) -> FetchOutcome {
     if is_torrent_bytes(bytes) {
         FetchOutcome::Torrent(encode_metainfo_base64(bytes))
+    } else if let Some(magnet) = magnet_from_body(bytes) {
+        FetchOutcome::Magnet(magnet)
     } else {
         FetchOutcome::NotATorrent
     }
+}
+
+/// Extract a `magnet:?` URI from a redirect response's `Location` header.
+fn magnet_from_location(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let raw = headers
+        .get(reqwest::header::LOCATION)?
+        .to_str()
+        .ok()?
+        .trim();
+    if is_magnet_uri(raw) {
+        Some(raw.to_string())
+    } else {
+        None
+    }
+}
+
+/// Extract a single-token `magnet:?` URI from a small plain-text response body.
+fn magnet_from_body(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > MAX_MAGNET_BODY_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    if is_magnet_uri(text) && !text.chars().any(char::is_whitespace) {
+        Some(text.to_string())
+    } else {
+        None
+    }
+}
+
+/// True when `value` starts with `magnet:?` (case-insensitively) and carries a query.
+fn is_magnet_uri(value: &str) -> bool {
+    value.len() > 8
+        && value
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:?"))
 }

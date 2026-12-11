@@ -250,7 +250,14 @@ Optional arguments included only when set:
 
 A duplicate is a `torrent-duplicate` object in the reply arguments (Transmission 4 reports it with `"result": "success"`) or a `duplicate` / `torrent-duplicate` result. Tell the user, naming the torrent the object carries, that it is already in Transmission; the notice is a warning, not an error, and no follow-up is sent.
 
-When a `filename` URL add fails with `gotMetadataFromURL: ...`, the daemon could not fetch the URL. Download the URL in the application (bounded timeout and size) and retry with `metainfo`. If the body is not a bencoded `.torrent`, show a message that the link is a web page and to use the page's magnet or `.torrent` link, and send nothing further. Any other non-`success` result is shown as an error carrying the daemon's own `result` string.
+An HTTP(S) torrent URL is resolved in the application first (bounded redirects, timeout, and size):
+
+- A `3xx` redirect whose `Location` header is a `magnet:?` URI — or a plain-text `magnet:?` body — is sent to the daemon as `filename: "<magnet>"`.
+- A bencoded `.torrent` body is sent to the daemon as base64 `metainfo`.
+- Any other body (such as an HTML page) shows a message that the link is a web page and to use the page's magnet or `.torrent` link, without calling RPC.
+- Only when this machine cannot reach the host or receives HTTP `401` / `403` does the application fall back to offering `filename: "<url>"` to the daemon; if the daemon also refuses with `gotMetadataFromURL: ...`, the application surfaces its own redacted fetch error.
+
+Query strings, fragments, and embedded URL credentials are stripped from fetch error messages so API keys and passkeys never appear in notices. Any other non-`success` RPC result is shown as an error carrying the daemon's own `result` string.
 
 If any of these are set, send a follow-up `torrent-set` on the numeric id from `arguments["torrent-added"].id` (also accept `torrent_added`):
 
