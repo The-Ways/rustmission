@@ -1393,28 +1393,16 @@ async fn bodies_for(server: &MockServer, wanted: &str) -> Vec<serde_json::Value>
 }
 
 #[tokio::test]
-async fn a_url_the_daemon_cannot_fetch_is_downloaded_and_retried_as_metainfo() {
+async fn a_url_serving_a_torrent_is_resolved_locally_and_sent_as_metainfo() {
     // The host the URL points at serves a real `.torrent`.
     let torrent_host = MockServer::start().await;
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(TORRENT))
         .mount(&torrent_host)
         .await;
-    let url = format!("{}/a.torrent", torrent_host.uri());
+    let url = format!("{}/a.torrent?apikey=topsecret", torrent_host.uri());
 
-    // The daemon cannot fetch the URL but accepts base64 metainfo.
     let daemon = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(body_partial_json(
-            json!({ "method": "torrent-add", "arguments": { "filename": url } }),
-        ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(common::fixture("torrent-add-url-failure.json")),
-        )
-        .up_to_n_times(1)
-        .mount(&daemon)
-        .await;
     Mock::given(method("POST"))
         .and(body_partial_json(json!({ "method": "torrent-add" })))
         .respond_with(
@@ -1429,7 +1417,7 @@ async fn a_url_the_daemon_cannot_fetch_is_downloaded_and_retried_as_metainfo() {
 
     let (commands, mut events) = live_worker(&daemon, "fetch").await;
     assert!(commands.send(Command::AddTorrent {
-        source: TorrentSource::Url(url.clone()),
+        source: TorrentSource::Url(url),
         options: UploadOptions::default(),
     }));
     let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
@@ -1437,25 +1425,132 @@ async fn a_url_the_daemon_cannot_fetch_is_downloaded_and_retried_as_metainfo() {
         .expect("an add result must arrive");
     assert_eq!(outcome, AddOutcome::Added);
 
-    // The first attempt addressed the URL; the retry carried its bytes as
-    // base64 metainfo and the identical paused default.
+    // The app resolves the `.torrent` locally and sends one `metainfo` add so
+    // the URL's query string never travels to Transmission.
     let adds = bodies_for(&daemon, "torrent-add").await;
-    assert_eq!(adds.len(), 2, "one URL attempt plus one metainfo retry");
-    assert_eq!(adds[0]["arguments"]["filename"], json!(url));
-    assert!(adds[0]["arguments"].get("metainfo").is_none());
-    assert!(adds[1]["arguments"].get("filename").is_none());
+    assert_eq!(adds.len(), 1, "one resolved metainfo add");
+    assert!(adds[0]["arguments"].get("filename").is_none());
     assert_eq!(
-        adds[1]["arguments"]["metainfo"],
+        adds[0]["arguments"]["metainfo"],
         json!(rustmission::domain::metainfo::encode_metainfo_base64(
             TORRENT
         ))
     );
-    assert_eq!(adds[1]["arguments"]["paused"], json!(false));
+    assert_eq!(adds[0]["arguments"]["paused"], json!(false));
     finish_worker(commands, events).await;
 }
 
 #[tokio::test]
-async fn a_url_that_serves_a_web_page_is_reported_and_never_retried() {
+async fn a_url_that_redirects_to_a_magnet_is_sent_as_a_magnet_add() {
+    let magnet = "magnet:?xt=urn:btih:787071E3EE79B703130DD439D938D395FD2CD7BA&dn=Example";
+    let prowlarr = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(301).insert_header("Location", magnet))
+        .mount(&prowlarr)
+        .await;
+    let url = format!("{}/33/download?apikey=secret&link=abc", prowlarr.uri());
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({ "method": "torrent-add" })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::fixture("torrent-add-added.json")),
+        )
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({ "method": "torrent-set" })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "result": "success", "arguments": {} })),
+        )
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "magnet-redirect").await;
+    let options = UploadOptions {
+        location: Some("/downloads/movies".to_string()),
+        start_torrent: false,
+        peer_limit: Some(40),
+        ..UploadOptions::default()
+    };
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url),
+        options,
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(outcome, AddOutcome::Added);
+
+    let adds = bodies_for(&daemon, "torrent-add").await;
+    assert_eq!(adds.len(), 1, "one resolved magnet add");
+    assert_eq!(adds[0]["arguments"]["filename"], json!(magnet));
+    assert!(adds[0]["arguments"].get("metainfo").is_none());
+    assert_eq!(
+        adds[0]["arguments"]["download-dir"],
+        json!("/downloads/movies")
+    );
+    assert_eq!(adds[0]["arguments"]["paused"], json!(true));
+    let sets = bodies_for(&daemon, "torrent-set").await;
+    assert_eq!(sets.len(), 1, "follow-up options still apply");
+    assert_eq!(sets[0]["arguments"]["peer-limit"], json!(40));
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn a_multi_hop_redirect_to_a_magnet_is_followed_and_sent_as_a_magnet_add() {
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    let host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path("/hop1"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("Location", format!("{}/hop2", host.uri())),
+        )
+        .mount(&host)
+        .await;
+    Mock::given(method("GET"))
+        .and(wiremock::matchers::path("/hop2"))
+        .respond_with(ResponseTemplate::new(301).insert_header("Location", magnet))
+        .mount(&host)
+        .await;
+    let url = format!("{}/hop1", host.uri());
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({ "method": "torrent-add" })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::fixture("torrent-add-added.json")),
+        )
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "multi-hop-magnet").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(outcome, AddOutcome::Added);
+
+    let adds = bodies_for(&daemon, "torrent-add").await;
+    assert_eq!(adds.len(), 1);
+    assert_eq!(adds[0]["arguments"]["filename"], json!(magnet));
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn a_url_that_serves_a_web_page_is_reported_and_never_sent_to_the_daemon() {
     let page_host = MockServer::start().await;
     Mock::given(method("GET"))
         .respond_with(
@@ -1467,16 +1562,6 @@ async fn a_url_that_serves_a_web_page_is_reported_and_never_retried() {
     let url = format!("{}/topics/view/728532.html", page_host.uri());
 
     let daemon = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(body_partial_json(
-            json!({ "method": "torrent-add", "arguments": { "filename": url } }),
-        ))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(common::fixture("torrent-add-url-failure.json")),
-        )
-        .mount(&daemon)
-        .await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
         .mount(&daemon)
@@ -1492,15 +1577,246 @@ async fn a_url_that_serves_a_web_page_is_reported_and_never_retried() {
         .expect("an add result must arrive");
     assert_eq!(outcome, AddOutcome::NotATorrent);
 
-    // The user is told exactly what the link was, and nothing else is sent.
+    // The user is told exactly what the link was, and nothing is sent to the daemon.
     let (kind, _, body) = add_notice(&outcome).expect("a web page is reported");
     assert_eq!(kind, NoticeKind::Warning);
     assert_eq!(body, rustmission::state::NOT_A_TORRENT);
     assert_eq!(
         bodies_for(&daemon, "torrent-add").await.len(),
-        1,
-        "a web page is never retried as metainfo"
+        0,
+        "a web page never touches torrent-add"
     );
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn a_url_the_app_cannot_access_falls_back_to_the_daemon() {
+    let host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&host)
+        .await;
+    let url = format!("{}/private.torrent?passkey=seedbox-only", host.uri());
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({ "method": "torrent-add", "arguments": { "filename": url } }),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::fixture("torrent-add-added.json")),
+        )
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "daemon-fallback").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url.clone()),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(outcome, AddOutcome::Added);
+
+    let adds = bodies_for(&daemon, "torrent-add").await;
+    assert_eq!(adds.len(), 1);
+    assert_eq!(adds[0]["arguments"]["filename"], json!(url));
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn a_url_neither_app_nor_daemon_can_fetch_surfaces_the_redacted_app_error() {
+    let host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&host)
+        .await;
+    let url = format!("{}/66/download?apikey=supersecretkey", host.uri());
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({ "method": "torrent-add", "arguments": { "filename": url } }),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(common::fixture("torrent-add-url-failure.json")),
+        )
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "both-fail").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    match outcome {
+        AddOutcome::Failed { message, .. } => {
+            assert!(message.contains("HTTP 403 Forbidden"), "{message}");
+            assert!(
+                !message.contains("supersecretkey"),
+                "query secrets must never appear in notices: {message}"
+            );
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn a_non_magnet_redirect_fails_with_a_redacted_url() {
+    let host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(301))
+        .mount(&host)
+        .await;
+    let url = format!("{}/66/download?apikey=supersecretkey", host.uri());
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "bare-301").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    match outcome {
+        AddOutcome::Failed { message, .. } => {
+            assert!(message.contains("HTTP 301 Moved Permanently"), "{message}");
+            assert!(
+                !message.contains("supersecretkey"),
+                "query secrets must never appear in notices: {message}"
+            );
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(bodies_for(&daemon, "torrent-add").await.len(), 0);
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn a_redirect_to_an_unsupported_scheme_fails_without_calling_the_daemon() {
+    let host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", "ftp://example.org/a"))
+        .mount(&host)
+        .await;
+    let url = format!("{}/download?apikey=supersecretkey", host.uri());
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "ftp-redirect").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    match outcome {
+        AddOutcome::Failed { message, .. } => {
+            assert!(message.contains("HTTP 302 Found"), "{message}");
+            assert!(!message.contains("supersecretkey"), "{message}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(bodies_for(&daemon, "torrent-add").await.len(), 0);
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn a_redirect_loop_fails_without_falling_back_to_the_daemon() {
+    let host = MockServer::start().await;
+    let loop_url = format!("{}/loop?apikey=supersecretkey", host.uri());
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("Location", loop_url.as_str()))
+        .mount(&host)
+        .await;
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "redirect-loop").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(loop_url),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    match outcome {
+        AddOutcome::Failed { message, .. } => {
+            assert!(message.contains("could not be reached"), "{message}");
+            assert!(!message.contains("supersecretkey"), "{message}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(bodies_for(&daemon, "torrent-add").await.len(), 0);
+    finish_worker(commands, events).await;
+}
+
+#[tokio::test]
+async fn an_unreachable_url_falls_back_to_the_daemon() {
+    // Bind and immediately drop a local listener so the port refuses connections.
+    let closed_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        listener.local_addr().expect("local addr").port()
+    };
+    let url = format!("http://127.0.0.1:{closed_port}/lan.torrent?apikey=secret");
+
+    let daemon = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({ "method": "torrent-add", "arguments": { "filename": url } }),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(common::fixture("torrent-add-added.json")),
+        )
+        .mount(&daemon)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(session_reply()))
+        .mount(&daemon)
+        .await;
+
+    let (commands, mut events) = live_worker(&daemon, "unreachable-fallback").await;
+    assert!(commands.send(Command::AddTorrent {
+        source: TorrentSource::Url(url.clone()),
+        options: UploadOptions::default(),
+    }));
+    let outcome = tokio::time::timeout(Duration::from_secs(10), next_add_outcome(&mut events))
+        .await
+        .expect("an add result must arrive");
+    assert_eq!(outcome, AddOutcome::Added);
+
+    let adds = bodies_for(&daemon, "torrent-add").await;
+    assert_eq!(adds.len(), 1);
+    assert_eq!(adds[0]["arguments"]["filename"], json!(url));
     finish_worker(commands, events).await;
 }
 

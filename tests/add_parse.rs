@@ -8,7 +8,7 @@ use rustmission::domain::metainfo::{
     decode_metainfo_base64, encode_metainfo_base64, is_torrent_bytes, parse_torrent_bytes,
     FilePriority, TorrentFileEntry, INVALID_METAINFO,
 };
-use rustmission::transmission::fetch::{classify, FetchOutcome};
+use rustmission::transmission::fetch::{classify, display_url, FetchOutcome};
 use rustmission::transmission::map::{
     add_follow_up, add_metainfo_request, add_request, added_torrent_id, duplicate_torrent,
     is_duplicate, is_fetch_failure, unwanted_indexes, AddRequest,
@@ -340,6 +340,52 @@ fn metainfo_base64_round_trips_and_torrents_are_sniffed() {
     assert_eq!(
         classify(b"<html><body>a page</body></html>"),
         FetchOutcome::NotATorrent
+    );
+    assert_eq!(
+        classify(b"  magnet:?xt=urn:btih:9adc798c9d4a42581adc95ea8abff3f8d2b4b409\n"),
+        FetchOutcome::Magnet(
+            "magnet:?xt=urn:btih:9adc798c9d4a42581adc95ea8abff3f8d2b4b409".to_string()
+        )
+    );
+    assert_eq!(
+        classify(b"MAGNET:?xt=urn:btih:9adc798c9d4a42581adc95ea8abff3f8d2b4b409"),
+        FetchOutcome::Magnet(
+            "MAGNET:?xt=urn:btih:9adc798c9d4a42581adc95ea8abff3f8d2b4b409".to_string()
+        )
+    );
+    assert_eq!(
+        classify(b"magnet:?xt=urn:btih:abc extra words"),
+        FetchOutcome::NotATorrent
+    );
+    assert_eq!(classify(b"magnet:?"), FetchOutcome::NotATorrent);
+    assert_eq!(
+        classify("123456\u{1F600}tail".as_bytes()),
+        FetchOutcome::NotATorrent
+    );
+    let oversized_magnet = format!("magnet:?xt={}", "a".repeat(70 * 1024));
+    assert_eq!(
+        classify(oversized_magnet.as_bytes()),
+        FetchOutcome::NotATorrent
+    );
+}
+
+#[test]
+fn display_url_strips_query_secrets_fragments_and_credentials() {
+    assert_eq!(
+        display_url("http://cvault.home:9696/66/download?apikey=secret123&link=abc#frag"),
+        "http://cvault.home:9696/66/download"
+    );
+    assert_eq!(
+        display_url("https://alice:hunter2@tracker.example.org/get?passkey=xyz"),
+        "https://tracker.example.org/get"
+    );
+    assert_eq!(
+        display_url("http://alice:hunter2@bad host/get?apikey=secret"),
+        "http://bad host/get"
+    );
+    assert_eq!(
+        display_url("not-a-valid-url?apikey=secret"),
+        "not-a-valid-url"
     );
 }
 
