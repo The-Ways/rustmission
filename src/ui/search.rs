@@ -13,8 +13,8 @@ use crate::app::IndexerCommands;
 use crate::format::{format_bytes, format_date_local};
 use crate::indexer::session::CommandSender as IndexerCommandsSender;
 use crate::indexer::types::{
-    Command as IndexerCommand, GrabLink, IndexerCategory, IndexerState, Release, SearchKind,
-    SearchRequest,
+    Command as IndexerCommand, GrabLink, IndexerCategory, IndexerSearchState, IndexerState,
+    Release, SearchKind, SearchRequest,
 };
 use crate::platform;
 use crate::route::Route;
@@ -47,6 +47,7 @@ pub fn SearchOverlay() -> Element {
     let indexers = state.indexers.read().clone();
     let categories = categories_of(&indexers);
     let kinds = kinds_of(&indexers);
+    let mut status_expanded = use_signal(|| false);
 
     let search_sender = indexer_commands.0.clone();
     let enter_sender = indexer_commands.0.clone();
@@ -85,7 +86,7 @@ pub fn SearchOverlay() -> Element {
                         oninput: move |event| state.search.write().query = event.value(),
                         onkeydown: move |event| {
                             if event.key() == Key::Enter {
-                                run_search(&mut state, &enter_sender);
+                                run_search(&mut state, &enter_sender, &mut status_expanded);
                             }
                         },
                     }
@@ -123,7 +124,7 @@ pub fn SearchOverlay() -> Element {
                         disabled: search.running
                             || enabled == 0
                             || search.query.trim().is_empty(),
-                        onclick: move |_| run_search(&mut state, &search_sender),
+                        onclick: move |_| run_search(&mut state, &search_sender, &mut status_expanded),
                         if search.running { "Searching…" } else { "Search" }
                     }
                 }
@@ -167,18 +168,37 @@ pub fn SearchOverlay() -> Element {
                     }
                 }
 
-                div { class: "tsearch__status",
-                    if let Some(truncation) = search.truncated {
-                        span { class: "tsearch__line tsearch__line--note", "{truncation.sentence()}" }
-                    }
-                    for line in search.indexers.iter() {
-                        span {
-                            key: "{line.indexer_id}",
-                            class: if line.error.is_some() { "tsearch__line tsearch__line--bad" } else { "tsearch__line" },
-                            if let Some(error) = &line.error {
-                                "{line.indexer_name}: {error}"
-                            } else {
-                                "{line.indexer_name}: {line.count} results"
+                if search.truncated.is_some() || !search.indexers.is_empty() {
+                    div { class: "tsearch__status",
+                        div { class: "tsearch__status-bar",
+                            div { class: "tsearch__status-summary",
+                                span { "{status_summary(search.results.len(), &search.indexers)}" }
+                                if let Some(truncation) = search.truncated {
+                                    span { class: "tsearch__line tsearch__line--note", "{truncation.sentence()}" }
+                                }
+                            }
+                            if !search.indexers.is_empty() {
+                                button {
+                                    class: "btn btn--ghost btn--small tsearch__status-toggle",
+                                    "aria-expanded": "{status_expanded}",
+                                    onclick: move |_| status_expanded.set(!status_expanded()),
+                                    if status_expanded() { "Hide details ▴" } else { "Tracker details ▾" }
+                                }
+                            }
+                        }
+                        if status_expanded() && !search.indexers.is_empty() {
+                            div { class: "tsearch__status-list",
+                                for line in search.indexers.iter() {
+                                    span {
+                                        key: "{line.indexer_id}",
+                                        class: if line.error.is_some() { "tsearch__line tsearch__line--bad" } else { "tsearch__line" },
+                                        if let Some(error) = &line.error {
+                                            "{line.indexer_name}: {error}"
+                                        } else {
+                                            "{line.indexer_name}: {line.count} results"
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -189,7 +209,11 @@ pub fn SearchOverlay() -> Element {
 }
 
 /// Ask every enabled tracker for what the query field says.
-fn run_search(state: &mut AppState, sender: &IndexerCommandsSender) {
+fn run_search(
+    state: &mut AppState,
+    sender: &IndexerCommandsSender,
+    status_expanded: &mut Signal<bool>,
+) {
     let kinds = kinds_of(&state.indexers.read());
     let request = {
         let search = state.search.read();
@@ -214,6 +238,7 @@ fn run_search(state: &mut AppState, sender: &IndexerCommandsSender) {
         }
     };
     {
+        status_expanded.set(false);
         let mut search = state.search.write();
         search.running = true;
         search.error = None;
@@ -358,10 +383,42 @@ fn kind_from_value(value: &str) -> Option<SearchKind> {
         .find(|kind| kind.query_value() == value)
 }
 
+/// One compact sentence for the status bar: how many releases came back, how
+/// many trackers answered with at least one result, and how many failed.
+fn status_summary(result_count: usize, indexers: &[IndexerSearchState]) -> String {
+    let results = match result_count {
+        1 => "1 result".to_string(),
+        count => format!("{count} results"),
+    };
+    if indexers.is_empty() {
+        return results;
+    }
+    let total = indexers.len();
+    let matched = indexers
+        .iter()
+        .filter(|line| line.error.is_none() && line.count > 0)
+        .count();
+    let failed = indexers.iter().filter(|line| line.error.is_some()).count();
+    let trackers = if total == 1 {
+        if matched == 1 {
+            "1 tracker matched".to_string()
+        } else {
+            "0 of 1 tracker matched".to_string()
+        }
+    } else {
+        format!("{matched} of {total} trackers matched")
+    };
+    let mut summary = format!("{results} · {trackers}");
+    if failed > 0 {
+        summary.push_str(&format!(" · {failed} failed"));
+    }
+    summary
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::indexer::types::{CapsLimits, IndexerCaps};
+    use crate::indexer::types::{CapsLimits, IndexerCaps, IndexerSearchState};
 
     fn state_with(categories: Vec<IndexerCategory>) -> IndexerState {
         IndexerState {
@@ -447,5 +504,54 @@ mod tests {
             assert_eq!(kind_from_value(kind.query_value()), Some(kind));
         }
         assert_eq!(kind_from_value("nonsense"), None);
+    }
+
+    fn line(id: &str, count: usize, error: Option<&str>) -> IndexerSearchState {
+        IndexerSearchState {
+            indexer_id: id.to_string(),
+            indexer_name: id.to_string(),
+            count,
+            error: error.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn status_summary_reports_every_matched_tracker() {
+        let indexers = vec![line("a", 12, None), line("b", 3, None)];
+        assert_eq!(
+            status_summary(15, &indexers),
+            "15 results · 2 of 2 trackers matched"
+        );
+    }
+
+    #[test]
+    fn status_summary_counts_failures_and_zero_result_matches() {
+        let indexers = vec![
+            line("a", 7, None),
+            line("b", 0, None),
+            line("c", 0, Some("timed out")),
+        ];
+        assert_eq!(
+            status_summary(7, &indexers),
+            "7 results · 1 of 3 trackers matched · 1 failed"
+        );
+        assert_eq!(
+            status_summary(0, &[line("a", 0, None)]),
+            "0 results · 0 of 1 tracker matched"
+        );
+    }
+
+    #[test]
+    fn status_summary_uses_singular_forms_and_handles_no_indexers() {
+        assert_eq!(status_summary(1, &[]), "1 result");
+        assert_eq!(status_summary(0, &[]), "0 results");
+        assert_eq!(
+            status_summary(1, &[line("a", 1, None)]),
+            "1 result · 1 tracker matched"
+        );
+        assert_eq!(
+            status_summary(0, &[line("a", 0, Some("boom"))]),
+            "0 results · 0 of 1 tracker matched · 1 failed"
+        );
     }
 }

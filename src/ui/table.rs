@@ -208,6 +208,7 @@ pub fn TorrentTable() -> Element {
                     if overflow {
                         div {
                             class: "ttable__resize",
+                            onclick: move |evt: Event<MouseData>| evt.stop_propagation(),
                             onmousedown: move |evt: Event<MouseData>| {
                                 evt.prevent_default();
                                 evt.stop_propagation();
@@ -806,8 +807,9 @@ fn default_width(key: ColumnKey) -> u32 {
 }
 
 /// Clicking a header sorts by it and remembers the choice on the server profile.
-fn toggle_sort(state: &mut AppState, store: &SettingsStore, key: ColumnKey) {
-    let sort = state.sort.write().toggled(key);
+pub fn toggle_sort(state: &mut AppState, store: &SettingsStore, key: ColumnKey) {
+    let sort = state.sort.read().toggled(key);
+    state.sort.set(sort.clone());
     let Some(server_id) = state.active_server.read().clone() else {
         return;
     };

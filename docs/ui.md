@@ -294,13 +294,16 @@ same add path a magnet or a `.torrent` URL uses — the tracker's own download l
 release's magnet — and is disabled, with “This tracker returned nothing to add”, when the release
 carries neither. Copy puts the magnet on the clipboard.
 
-Below the results, one line per indexer that answered: “Example Tracker: 12 results”, or its failure
-sentence in the danger colour. The count is what that tracker returned. Above those lines, when the
-merged answer held more rows than the overlay shows, one note says so: “Showing the first 500 of 1300
-releases.” A search where every indexer failed shows the first sentence in place of
-the list. With no indexers configured the overlay says so and offers “Open indexer manager”; with all
-of them disabled it says every indexer is disabled. Before the first search it explains what the box
-does instead of showing an empty table.
+Below the results, a status footer summarises the answer in one compact bar: the total result count,
+how many trackers returned at least one result out of the total (“2 of 3 trackers matched”), and the
+failed count when any tracker failed (“· 1 failed”). Above those, when the merged answer held more rows than the overlay
+shows, one note says so: “Showing the first 500 of 1300 releases.” A “Tracker details ▾” toggle
+expands the per-tracker lines — “Example Tracker: 12 results”, or its failure sentence in the danger
+colour — into a bounded, scrollable list that is collapsed by default, so the results list keeps its
+room however many trackers answer. The count is what that tracker returned. A search where every
+indexer failed shows the first sentence in place of the list. With no indexers configured the overlay
+says so and offers “Open indexer manager”; with all of them disabled it says every indexer is
+disabled. Before the first search it explains what the box does instead of showing an empty table.
 
 ## Menus
 

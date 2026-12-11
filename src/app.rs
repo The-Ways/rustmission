@@ -15,7 +15,7 @@ use crate::platform;
 use crate::platform::magnet::{Inbox, Incoming};
 use crate::route::Route;
 use crate::state::{
-    add_notice, begin_add, resolve_startup, size_attribute, theme_attribute, AppState, Modal,
+    add_notice, begin_add, resolve_startup, size_attribute, theme_attribute, AppState, Modal, Sort,
     StartupDecision,
 };
 use crate::transmission::session::{CommandSender, EventStream};
@@ -372,6 +372,9 @@ pub fn apply_event(mut state: AppState, event: Event) {
             }
             if let ConnectionState::Connected { server_id, .. } = &connection {
                 state.active_server.set(Some(server_id.clone()));
+                if let Some(profile) = state.settings.read().server(server_id).cloned() {
+                    state.sort.set(Sort::from_profile(&profile));
+                }
             }
             // A lost connection means the next poll is still outstanding, which
             // is what the status area reports (FR-029).

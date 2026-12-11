@@ -126,9 +126,12 @@ impl Default for Sort {
 impl Sort {
     /// Build the sort order stored on a server profile.
     pub fn from_profile(profile: &ServerProfile) -> Self {
-        Self {
-            key: profile.sort_key.unwrap_or(ColumnKey::Name),
-            desc: profile.sort_desc,
+        match profile.sort_key {
+            Some(key) => Self {
+                key,
+                desc: profile.sort_desc,
+            },
+            None => Self::default(),
         }
     }
 
@@ -140,7 +143,10 @@ impl Sort {
                 desc: !self.desc,
             }
         } else {
-            Self { key, desc: false }
+            Self {
+                key,
+                desc: matches!(key.sort_kind(), SortKind::Numeric),
+            }
         }
     }
 }
@@ -704,9 +710,9 @@ pub fn sort_rows(rows: &mut [TorrentRow], sort: &Sort) {
     rows.sort_by(|left, right| {
         let left_value = sort_value(left, sort.key);
         let right_value = sort_value(right, sort.key);
-        let blank_pair = matches!(
+        let has_blank = matches!(
             (&left_value, &right_value),
-            (SortValue::Blank, SortValue::Blank)
+            (SortValue::Blank, _) | (_, SortValue::Blank)
         );
         let ordering = match (&left_value, &right_value) {
             (SortValue::Blank, SortValue::Blank) => std::cmp::Ordering::Equal,
@@ -725,7 +731,7 @@ pub fn sort_rows(rows: &mut [TorrentRow], sort: &Sort) {
                 left.to_string().cmp(&right.to_lowercase())
             }
         };
-        let ordering = if sort.desc && !blank_pair {
+        let ordering = if sort.desc && !has_blank {
             ordering.reverse()
         } else {
             ordering
@@ -1322,6 +1328,7 @@ pub fn save_location(
 #[cfg(test)]
 mod tests {
     use super::{sort_rows, sort_value, visible_rows, ColumnKey, Filters, Sort, SortValue};
+    use crate::persist::settings::ServerProfile;
     use crate::transmission::map::torrent_row;
     use crate::transmission::types::TorrentRow;
     use serde_json::json;
@@ -1358,7 +1365,7 @@ mod tests {
         assert_eq!(ascending[0].id.as_str(), "aa");
         assert_eq!(ascending[1].id.as_str(), "bb", "blank trails ascending");
 
-        // Descending still keeps every row; an unknown count is not dropped.
+        // Descending also trails a blank instead of leading with it.
         let mut descending = vec![unknown, known];
         sort_rows(
             &mut descending,
@@ -1367,10 +1374,69 @@ mod tests {
                 desc: true,
             },
         );
-        assert_eq!(descending.len(), 2);
-        let mut ids: Vec<&str> = descending.iter().map(|row| row.id.as_str()).collect();
-        ids.sort();
-        assert_eq!(ids, vec!["aa", "bb"]);
+        assert_eq!(descending[0].id.as_str(), "aa");
+        assert_eq!(descending[1].id.as_str(), "bb", "blank trails descending");
+    }
+
+    #[test]
+    fn toggled_flips_the_active_column_and_starts_numeric_columns_descending() {
+        let name_ascending = Sort::default();
+        let flipped = name_ascending.toggled(ColumnKey::Name);
+        assert_eq!(
+            flipped,
+            Sort {
+                key: ColumnKey::Name,
+                desc: true,
+            }
+        );
+        assert_eq!(
+            flipped.toggled(ColumnKey::Name),
+            Sort {
+                key: ColumnKey::Name,
+                desc: false,
+            }
+        );
+
+        assert_eq!(
+            name_ascending.toggled(ColumnKey::Size),
+            Sort {
+                key: ColumnKey::Size,
+                desc: true,
+            }
+        );
+        assert_eq!(
+            name_ascending.toggled(ColumnKey::Label),
+            Sort {
+                key: ColumnKey::Label,
+                desc: false,
+            }
+        );
+        assert_eq!(
+            name_ascending.toggled(ColumnKey::Eta),
+            Sort {
+                key: ColumnKey::Eta,
+                desc: false,
+            }
+        );
+    }
+
+    #[test]
+    fn from_profile_restores_a_saved_sort_or_falls_back_to_the_default() {
+        let unsorted = ServerProfile::default();
+        assert_eq!(Sort::from_profile(&unsorted), Sort::default());
+
+        let saved = ServerProfile {
+            sort_key: Some(ColumnKey::Size),
+            sort_desc: true,
+            ..ServerProfile::default()
+        };
+        assert_eq!(
+            Sort::from_profile(&saved),
+            Sort {
+                key: ColumnKey::Size,
+                desc: true,
+            }
+        );
     }
 
     /// A row whose count is still unknown is not dropped from the list.
