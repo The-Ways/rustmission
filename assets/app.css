@@ -947,28 +947,34 @@ input, select, textarea {
 /* ==========================================================================
    20. Scrollbars (thin, themed; never on body)
    ========================================================================== */
-.ttable__body, .sidebar__scroll, .details__body, .settings__body, .modal__body {
+.ttable__body, .sidebar__scroll, .details__body, .settings__body, .modal__body, .tsearch__list, .tsearch__status-list {
   scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
 }
 .ttable__body::-webkit-scrollbar,
 .sidebar__scroll::-webkit-scrollbar,
 .details__body::-webkit-scrollbar,
 .settings__body::-webkit-scrollbar,
-.modal__body::-webkit-scrollbar {
+.modal__body::-webkit-scrollbar,
+.tsearch__list::-webkit-scrollbar,
+.tsearch__status-list::-webkit-scrollbar {
   width: 10px; height: 10px;
 }
 .ttable__body::-webkit-scrollbar-thumb,
 .sidebar__scroll::-webkit-scrollbar-thumb,
 .details__body::-webkit-scrollbar-thumb,
 .settings__body::-webkit-scrollbar-thumb,
-.modal__body::-webkit-scrollbar-thumb {
+.modal__body::-webkit-scrollbar-thumb,
+.tsearch__list::-webkit-scrollbar-thumb,
+.tsearch__status-list::-webkit-scrollbar-thumb {
   background: var(--border-strong); border: 2px solid transparent; background-clip: content-box; border-radius: var(--radius-pill);
 }
 .ttable__body::-webkit-scrollbar-track,
 .sidebar__scroll::-webkit-scrollbar-track,
 .details__body::-webkit-scrollbar-track,
 .settings__body::-webkit-scrollbar-track,
-.modal__body::-webkit-scrollbar-track {
+.modal__body::-webkit-scrollbar-track,
+.tsearch__list::-webkit-scrollbar-track,
+.tsearch__status-list::-webkit-scrollbar-track {
   background: transparent;
 }
 /* ==========================================================================
@@ -1302,9 +1308,24 @@ input, select, textarea {
   color: var(--danger);
 }
 .tsearch__status {
-  flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: var(--space-4);
-  padding: var(--space-3) var(--space-6); border-top: 1px solid var(--border);
+  flex: 0 0 auto; display: flex; flex-direction: column;
+  border-top: 1px solid var(--border);
   font-size: var(--fs-meta); color: var(--fg-subtle);
+}
+.tsearch__status-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  padding: var(--space-3) var(--space-6);
+}
+.tsearch__status-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); min-width: 0;
+}
+.tsearch__status-toggle {
+  flex: 0 0 auto;
+}
+.tsearch__status-list {
+  display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
+  max-height: min(22vh, 140px); overflow-y: auto;
+  padding: 0 var(--space-6) var(--space-3);
 }
 .tsearch__line--bad {
   color: var(--danger);

@@ -25,11 +25,13 @@ use std::rc::Rc;
 use dioxus::core::{AttributeValue, DynamicNode, NoOpMutations, TemplateAttribute, TemplateNode};
 use dioxus::history::{provide_history_context, MemoryHistory};
 use dioxus::prelude::*;
-use rustmission::app::{apply_event, StartupConnection};
-use rustmission::persist::settings::{ServerProfile, SpeedUnit};
+use rustmission::app::{apply_event, IndexerCommands, StartupConnection};
+use rustmission::indexer::session as indexer_session;
+use rustmission::indexer::types::{IndexerSearchState, Release, Truncation};
+use rustmission::persist::settings::{ColumnKey, ServerProfile, SpeedUnit};
 use rustmission::persist::{Settings, SettingsStore};
 use rustmission::route::Route;
-use rustmission::state::{AppState, Modal};
+use rustmission::state::{AppState, Modal, Sort};
 use rustmission::transmission::map;
 use rustmission::transmission::session::{self, CommandSender, EventStream};
 use rustmission::transmission::types::{
@@ -37,6 +39,8 @@ use rustmission::transmission::types::{
 };
 use rustmission::ui::details::DetailsPanel;
 use rustmission::ui::modals::ModalHost;
+use rustmission::ui::search::SearchOverlay;
+use rustmission::ui::table::toggle_sort;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
@@ -769,5 +773,229 @@ fn malformed_magnet_renders_no_parse_error_and_stays_submittable() {
     assert!(
         !markup.contains("disabled=\"true\""),
         "a parse error does not gate Add (`disabled: source.is_none()`):\n{markup}"
+    );
+}
+
+fn harness_store() -> SettingsStore {
+    HARNESS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .expect("the root component built the harness")
+            .store
+            .clone()
+    })
+}
+
+fn search_overlay_root() -> Element {
+    harness();
+    let store = use_context::<SettingsStore>();
+    use_context_provider(move || {
+        let (commands, _events) = indexer_session::start(store);
+        IndexerCommands(commands)
+    });
+    rsx! { SearchOverlay {} }
+}
+
+fn release(index: usize) -> Release {
+    Release {
+        guid: format!("guid-{index}"),
+        title: format!("Release {index}"),
+        indexer_id: "a".to_string(),
+        indexer_name: "Alpha Tracker".to_string(),
+        size_bytes: None,
+        seeders: None,
+        leechers: None,
+        publish_unix: None,
+        magnet: None,
+        info_hash: None,
+        download_url: None,
+        info_url: None,
+        categories: Vec::new(),
+    }
+}
+
+fn assert_rows_in_order(markup: &str, names: &[&str]) {
+    let mut previous: Option<usize> = None;
+    for name in names {
+        let Some(position) = markup.find(name) else {
+            panic!("row {name} is missing from:\n{markup}");
+        };
+        if let Some(previous) = previous {
+            assert!(
+                position > previous,
+                "row {name} is out of order in the rendered table:\n{markup}"
+            );
+        }
+        previous = Some(position);
+    }
+}
+
+fn assert_sorted_header(markup: &str, label: &str, arrow: char) {
+    let start = markup
+        .find("ttable__head-cell--sorted")
+        .expect("a sorted header is rendered");
+    let cell: String = markup[start..].chars().take(240).collect();
+    assert!(
+        cell.contains(label),
+        "the sorted column is not {label}:\n{cell}"
+    );
+    assert!(
+        cell.contains(arrow),
+        "the {label} header does not show {arrow}:\n{cell}"
+    );
+}
+
+/// Header clicks re-sort the rendered rows, flip on a second click, and the
+/// choice is saved on the server profile so a reconnect restores it.
+#[test]
+fn column_headers_re_sort_the_rendered_rows_and_persist_per_server() {
+    let mut dom = mount(torrents_root);
+    let mut state = app_state();
+    let store = harness_store();
+
+    let mut settings = store.latest();
+    settings.servers.push(ServerProfile {
+        id: "fixture-server".to_string(),
+        host: "fixture.example.org".to_string(),
+        ..ServerProfile::default()
+    });
+    store.save(settings.clone());
+    state.settings.set(settings);
+
+    connect(state);
+
+    let mut alpha = row(0, "Alpha");
+    alpha["totalSize"] = json!(300);
+    let mut beta = row(1, "Beta");
+    beta["totalSize"] = json!(100);
+    let mut gamma = row(2, "Gamma");
+    gamma["totalSize"] = json!(200);
+    apply_event(
+        state,
+        WorkerEvent::ListSnapshot(snapshot(&[beta, alpha, gamma])),
+    );
+
+    let initial = render(&mut dom);
+    assert_rows_in_order(&initial, &["Alpha", "Beta", "Gamma"]);
+    assert_sorted_header(&initial, "Name", '\u{25b4}');
+
+    toggle_sort(&mut state, &store, ColumnKey::Name);
+    let by_name_descending = render(&mut dom);
+    assert_rows_in_order(&by_name_descending, &["Gamma", "Beta", "Alpha"]);
+    assert_sorted_header(&by_name_descending, "Name", '\u{25be}');
+
+    toggle_sort(&mut state, &store, ColumnKey::Size);
+    let by_size_descending = render(&mut dom);
+    assert_rows_in_order(&by_size_descending, &["Alpha", "Gamma", "Beta"]);
+    assert_sorted_header(&by_size_descending, "Size", '\u{25be}');
+
+    toggle_sort(&mut state, &store, ColumnKey::Size);
+    let by_size_ascending = render(&mut dom);
+    assert_rows_in_order(&by_size_ascending, &["Beta", "Gamma", "Alpha"]);
+    assert_sorted_header(&by_size_ascending, "Size", '\u{25b4}');
+
+    let saved = store.latest();
+    let profile = saved.server("fixture-server").expect("the saved profile");
+    assert_eq!(profile.sort_key, Some(ColumnKey::Size));
+    assert!(!profile.sort_desc, "the saved size sort is ascending");
+
+    state.sort.set(Sort::default());
+    apply_event(
+        state,
+        WorkerEvent::ConnectionStateChanged(ConnectionState::Connected {
+            server_id: "fixture-server".to_string(),
+            version: "4.0.6".to_string(),
+            free_disk_space: None,
+        }),
+    );
+    assert_eq!(
+        state.sort.read().clone(),
+        Sort {
+            key: ColumnKey::Size,
+            desc: false,
+        }
+    );
+    let restored = render(&mut dom);
+    assert_rows_in_order(&restored, &["Beta", "Gamma", "Alpha"]);
+    assert_sorted_header(&restored, "Size", '\u{25b4}');
+}
+
+/// The tracker status footer is a one-line summary plus a truncation note; the
+/// per-indexer detail list only exists after the toggle is expanded.
+#[test]
+fn tracker_search_footer_stays_compact_until_expanded() {
+    let mut dom = mount(search_overlay_root);
+    let mut state = app_state();
+
+    let before = render(&mut dom);
+    assert!(
+        !before.contains("tsearch__status"),
+        "a closed overlay renders no status footer:\n{before}"
+    );
+
+    state.search_open.set(true);
+    {
+        let mut search = state.search.write();
+        search.running = false;
+        search.error = None;
+        search.results = (0..7).map(release).collect();
+        search.indexers = vec![
+            IndexerSearchState {
+                indexer_id: "a".to_string(),
+                indexer_name: "Alpha Tracker".to_string(),
+                count: 5,
+                error: None,
+            },
+            IndexerSearchState {
+                indexer_id: "b".to_string(),
+                indexer_name: "Beta Tracker".to_string(),
+                count: 0,
+                error: None,
+            },
+            IndexerSearchState {
+                indexer_id: "c".to_string(),
+                indexer_name: "Gamma Tracker".to_string(),
+                count: 0,
+                error: Some("timed out".to_string()),
+            },
+        ];
+        search.truncated = Some(Truncation {
+            kept: 7,
+            total: 1300,
+        });
+    }
+
+    let markup = render(&mut dom);
+    assert!(
+        markup.contains("tsearch__status"),
+        "the compact status footer is missing from:\n{markup}"
+    );
+    assert!(
+        markup.contains("tsearch__status-bar"),
+        "the status footer has no summary bar:\n{markup}"
+    );
+    assert!(
+        markup.contains("7 results \u{b7} 1 of 3 trackers matched \u{b7} 1 failed"),
+        "the summary does not count results, matches and failures:\n{markup}"
+    );
+    assert!(
+        markup.contains("Showing the first 7 of 1300 releases."),
+        "the truncation note is missing from:\n{markup}"
+    );
+    assert!(
+        markup.contains("Tracker details \u{25be}"),
+        "the collapsed details toggle is missing from:\n{markup}"
+    );
+    assert!(
+        markup.contains("aria-expanded=\"false\""),
+        "the details toggle does not start collapsed:\n{markup}"
+    );
+    assert!(
+        !markup.contains("tsearch__status-list"),
+        "the per-indexer list must not render until expanded:\n{markup}"
+    );
+    assert!(
+        !markup.contains("Alpha Tracker: 5 results"),
+        "per-indexer lines must stay out of the compact bar:\n{markup}"
     );
 }

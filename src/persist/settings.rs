@@ -375,7 +375,7 @@ impl ColumnKey {
     /// The sort behaviour for this column.
     pub const fn sort_kind(self) -> SortKind {
         match self {
-            Self::Queue | Self::Eta => SortKind::NumericBlanksLast,
+            Self::Queue | Self::Eta | Self::Files => SortKind::NumericBlanksLast,
             Self::Name
             | Self::Label
             | Self::Group

@@ -96,6 +96,8 @@ table and the files, so the list is both documentation and the registry.
 | `G12` | `tests/ui_behavior.rs::add_modal_without_a_source_disables_the_add_button` | Add is disabled until a source exists. |
 | `G12` | `tests/ui_behavior.rs::bad_magnet_is_accepted_with_a_placeholder_name` | A bad magnet still opens the dialog with a placeholder name. |
 | `G12` | `tests/ui_behavior.rs::malformed_magnet_renders_no_parse_error_and_stays_submittable` | A malformed magnet shows no parse error and the add action stays available. |
+| `G12` | `tests/ui_behavior.rs::column_headers_re_sort_the_rendered_rows_and_persist_per_server` | Header clicks re-sort the rendered table, flip on a second click, and a reconnect restores the saved sort. |
+| `G12` | `tests/ui_behavior.rs::tracker_search_footer_stays_compact_until_expanded` | The tracker status footer renders a compact summary bar and hides the per-indexer list until expanded. |
 | `G13` | `tests/budgets.rs::snapshot_application_stays_within_the_frame_budget` | Release: applying 2,000 rows stays inside the 16 ms frame budget. |
 | `G14` | `tests/scope_guard.rs::walked_tree_is_complete_and_non_empty` | The scope scan sees real files and real comments. |
 | `G14` | `tests/scope_guard.rs::guard_can_see_every_comment` | Comment stripping cannot hide a forbidden token. |
