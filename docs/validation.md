@@ -564,3 +564,18 @@ excuses: the report now sums the passed/failed/ignored counts across every
 DECISIONS entry "The gate report aggregates every test binary, not the last
 one"), and the G5 phrase scan reads every masked comment, doc comments
 included - only the comment-count ratchet excludes `///` and `//!` lines.
+
+## README screenshot on 2026-12-17
+
+`docs/images/main-window.png` is the real rustmission window, captured on the
+macOS 26.5.2 machine described above with `scripts/capture_screenshot.sh`. The
+script copies a debug build into a temporary minimal `.app` bundle (a bare
+Mach-O binary opens a window whose webview stays blank), launches it under a
+throwaway `HOME`, points it at a synthetic demo daemon built on
+`scripts/mock_daemon.py`'s server and row generator with 12 renamed rows, forces
+the light theme, waits for the daemon's first full `torrent-get`, and captures
+the window with `screencapture -l<window id>`; it requires Screen Recording
+permission. No real daemon, settings profile, or credential is used, and the
+budget fixture's defaults are unchanged. The 2560×1640 window capture is
+downscaled to the committed 1600×1025 PNG. Re-run the script to refresh the
+image.

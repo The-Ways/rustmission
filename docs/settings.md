@@ -1,10 +1,29 @@
 # Settings and persistence
 
-Store settings at `<config dir>/settings.json`. Store passwords and tracker keys only in the OS keychain, service `rustmission`: account `server:<server-id>` for a server password, `indexer:<indexer-id>` for a tracker API key, and `indexer-group:<base-url>` for the one key shared by Prowlarr indexers under `/<numeric-id>/api`.
+Store settings at `<config dir>/settings.json`. Store tracker API keys only in the OS keychain, never in the document: account `indexer:<indexer-id>` for a tracker API key, and `indexer-group:<base-url>` for the one key shared by Prowlarr indexers under `/<numeric-id>/api`.
 
 On load, merge with defaults the way Electorrent’s `normalizeSettings` does: missing keys take the default, unknown keys are ignored. Corrupt JSON: move the file to `settings.json.bak` and start from defaults, then toast once that settings were reset.
 
 Window bounds live in the same file under `window`.
+
+## Files on disk
+
+Everything sits under the platform config directory for the application id
+`info.theways.rustmission` (see
+[`contracts/settings-schema.md`](../specs/001-rustmission-desktop-client/contracts/settings-schema.md)):
+
+| OS | Directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/info.theways.rustmission/` |
+| Windows | `%APPDATA%\theways\rustmission\config\` |
+| Linux | `$XDG_CONFIG_HOME/rustmission/` (default `~/.config/rustmission/`) |
+
+Inside it: `settings.json` (the document), `settings.json.bak` after a corrupt
+load, `certs/<fingerprint>.pem` for trusted certificates, `logs/rustmission.log`
+in release builds, and `instance.port` for the single-instance handoff.
+Passwords are not in the document; they are in the OS keychain, service
+`rustmission`, account `server:<server-id>`. Tracker API keys use the indexer
+accounts listed at the top of this page.
 
 ## Schema
 
